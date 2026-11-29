@@ -63,4 +63,12 @@ vm.runInContext(source+'\nglobalThis.subject={pageAction,identity,youtubeIdentit
   elements=[element('Your channel',{href:'https://www.youtube.com/channel/UC'+'b'.repeat(22)})];
   assert.equal(await context.subject.youtubeIdentity(7,expected),false);
   console.log('PASS YouTube channel identity accepts its HTTP/HTTPS links but rejects wrong hosts and IDs');
+
+  elements=[element('Video published')];
+  home=element('Video link',{href:'https://youtube.com/shorts/abc123?feature=share'});
+  assert.equal(await context.subject.pageAction(7,'published','https://youtube.com/shorts/abc123'),true);
+  assert.equal(await context.subject.pageAction(7,'published','https://youtube.com/shorts/other'),false);
+  elements=[element('Uploading')];
+  assert.equal(await context.subject.pageAction(7,'published','https://youtube.com/shorts/abc123'),false);
+  console.log('PASS publication requires both the success heading and the expected video link');
 })().catch(e=>{console.error(e);process.exitCode=1;});

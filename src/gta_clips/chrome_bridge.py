@@ -13,6 +13,7 @@ import sqlite3
 import time
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from socketserver import TCPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -23,6 +24,15 @@ from .db import worker_lock, WorkerBusy
 MODE = "normal_chrome_extension"
 PORT = 18761
 LEASE_SECONDS = 1800
+
+
+class LoopbackHTTPServer(ThreadingHTTPServer):
+    def server_bind(self):
+        # No hostname lookup is needed for an explicitly loopback-only service.
+        # Windows reverse-DNS delays otherwise leave the socket bound but not listening.
+        TCPServer.server_bind(self)
+        self.server_name = "localhost"
+        self.server_port = self.server_address[1]
 
 
 class Queue:
@@ -337,7 +347,7 @@ def main():
         activate(args.settings)
     with worker_lock(queue.state, "chrome-bridge"):
         token = token_for(queue.state)
-        server = ThreadingHTTPServer(("127.0.0.1", args.port), handler_for(queue, token, args.port))
+        server = LoopbackHTTPServer(("127.0.0.1", args.port), handler_for(queue, token, args.port))
         logging.info("Chrome bridge listening on loopback port %s", args.port)
         try:
             server.serve_forever()

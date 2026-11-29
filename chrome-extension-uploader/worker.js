@@ -83,7 +83,17 @@ async function pageAction(tabId, action, value) {
           (el.getAttribute('aria-checked') === 'true' || el.hasAttribute('checked')));
       }
       if (action === 'videoLink') return document.querySelector('a#video-link')?.href || '';
-      if (action === 'published') return [...document.querySelectorAll('[role="heading"],h1,h2,h3')].some(el => visible(el) && text(el) === 'Video published');
+      if (action === 'published') {
+        const heading = [...document.querySelectorAll('ytcp-video-share-dialog #dialog-title,[role="heading"],h1,h2,h3')]
+          .some(el => visible(el) && text(el) === 'Video published');
+        const link = document.querySelector('a#share-url');
+        if (!heading || !link || !visible(link)) return false;
+        try {
+          const actual = new URL(link.href), expected = new URL(value);
+          return actual.origin === expected.origin && actual.pathname === expected.pathname &&
+            actual.searchParams.get('v') === expected.searchParams.get('v');
+        } catch { return false; }
+      }
       throw new Error('Unknown Studio action');
     }
   });
@@ -235,7 +245,8 @@ async function upload(job) {
     // Stop button takes effect before the irreversible publish action too.
     if (!(await chrome.storage.local.get('enabled')).enabled) throw new Error('Posting stopped before Publish');
     await until(() => pageAction(tab.id,'click',['Publish']),'Publish');
-    await until(() => pageAction(tab.id,'published'),'publication confirmation',120);
+    await note('Waiting for YouTube to confirm publication on ' + job.account);
+    await until(() => pageAction(tab.id,'published',url),'publication confirmation',300);
     await api('/event',{job_id:job.id,event:'posted',channel_id:job.channel_id,url});
     posted = true;
     await note('Posted on ' + job.account + ': ' + url);
