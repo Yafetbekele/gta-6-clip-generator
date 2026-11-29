@@ -40,6 +40,9 @@ async function clickFrom(tabId, func, args=[]) {
 // refuses ambiguous controls instead of clicking by screen coordinates.
 async function pageAction(tabId, action, value) {
   const [result] = await chrome.scripting.executeScript({
+    // YouTube's share dialog uses its page-world DOM compatibility layer.
+    // Read only the final public confirmation there; credentials never enter it.
+    world: action === 'published' ? 'MAIN' : 'ISOLATED',
     target: {tabId}, args: [action, value ?? null],
     func: (action, value) => {
       const visible = el => !!el && !!el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden';

@@ -3,7 +3,7 @@ const fs=require('node:fs');
 const vm=require('node:vm');
 const path=require('node:path');
 const source=fs.readFileSync(path.join(__dirname,'../chrome-extension-uploader/worker.js'),'utf8');
-const calls=[];let elements=[];let home=null;
+const calls=[];let elements=[];let home=null;let scriptWorld;
 const noop={addListener(){}};
 function element(label,extra={}) {
   return {innerText:label,textContent:label,children:[],disabled:false,
@@ -13,7 +13,7 @@ function element(label,extra={}) {
 }
 const document={querySelectorAll:()=>elements,querySelector:()=>home};
 const chrome={
-  scripting:{async executeScript({func,args=[]}){return [{result:func(...args)}];}},
+  scripting:{async executeScript({func,args=[],world}){scriptWorld=world;return [{result:func(...args)}];}},
   debugger:{async sendCommand(target,method,args){calls.push({target,method,args});
     if(method==='Input.insertText')elements[0].textContent=args.text;
   }},
@@ -67,6 +67,7 @@ vm.runInContext(source+'\nglobalThis.subject={pageAction,identity,youtubeIdentit
   elements=[element('Video published')];
   home=element('Video link',{href:'https://youtube.com/shorts/abc123?feature=share'});
   assert.equal(await context.subject.pageAction(7,'published','https://youtube.com/shorts/abc123'),true);
+  assert.equal(scriptWorld,'MAIN');
   assert.equal(await context.subject.pageAction(7,'published','https://youtube.com/shorts/other'),false);
   elements=[element('Uploading')];
   assert.equal(await context.subject.pageAction(7,'published','https://youtube.com/shorts/abc123'),false);
