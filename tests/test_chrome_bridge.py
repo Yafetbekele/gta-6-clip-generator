@@ -4,6 +4,7 @@ import threading
 import unittest
 import urllib.request
 import urllib.error
+import hashlib
 from pathlib import Path
 from http.server import ThreadingHTTPServer
 from unittest.mock import patch
@@ -121,6 +122,30 @@ class QueueTests(unittest.TestCase):
         self.assertIsNone(self.job(now=200000))
         with self.assertRaisesRegex(ValueError,'expired'):
             self.event(job,'posted',now=200000,url='https://youtube.com/shorts/abc123')
+
+    def test_lost_reservation_response_can_be_reissued_before_any_upload(self):
+        self.queue.begin_test()
+        first=self.job()
+        second=self.job(now=100100)
+        self.assertIsNotNone(second)
+        self.assertNotEqual(first['id'],second['id'])
+        with self.queue.db() as db:
+            self.assertEqual(db.execute('select count(*) from posts').fetchone()[0],0)
+        with self.assertRaises(ValueError):self.event(first,'start',now=100101)
+
+    def test_queue_hashes_only_the_selected_new_file(self):
+        for i in range(3):
+            old=self.video.with_name(f'000{i} old.mp4');old.write_bytes(b'old video')
+            old.with_suffix('.txt').write_text(NOTE.replace('clip-1',f'old-{i}'))
+            with self.queue.db() as db:
+                db.execute("insert into posts values('youtube','first',?,?, 'posted',0,NULL,'','')",(f'old-{i}',f'digest-{i}'))
+        with patch('gta_clips.browser_upload.hashlib.file_digest',wraps=hashlib.file_digest) as digest:
+            job=self.job()
+            self.assertEqual(job['clip_id'],'clip-1')
+            self.assertEqual(digest.call_count,1)
+        with patch('gta_clips.browser_upload.hashlib.file_digest',wraps=hashlib.file_digest) as digest:
+            self.event(job,'start')
+            self.assertEqual(digest.call_count,1)
 
     def test_disabled_account_and_daily_limits_and_spacing(self):
         self.cfg['accounts']['first']['youtube']['auto_post']=False;self.write_config()

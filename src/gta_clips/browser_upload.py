@@ -53,9 +53,8 @@ class Clip:
     description: str
 
 
-def scan(root: Path, account: str) -> list[Clip]:
+def iter_scan(root: Path, account: str, *, skip_ids=None, only_id=None):
     """Read only explicitly delimited public metadata; never upload sign-in notes."""
-    result = []
     seen = set()
     for file in sorted(root.rglob("*.mp4")):
         if file.parent.name != account:
@@ -68,6 +67,8 @@ def scan(root: Path, account: str) -> list[Clip]:
         if not match:
             raise ValueError(f"Missing or malformed metadata: {file.name}")
         title, description, hashtags, clip_id = (s.strip() for s in match.groups())
+        if (skip_ids and clip_id in skip_ids) or (only_id is not None and clip_id != only_id):
+            continue
         if not title or len(title) > 100 or any(c in title for c in "<>\n"):
             raise ValueError(f"Title must be 1–100 characters without <, > or newlines: {file.name}")
         description = f"{description}\n\n{hashtags}".strip()
@@ -78,9 +79,13 @@ def scan(root: Path, account: str) -> list[Clip]:
         with file.open("rb") as source:
             digest = hashlib.file_digest(source, "sha256").hexdigest()
         if (clip_id, digest) not in seen:
-            result.append(Clip(file.resolve(), clip_id, digest, title, description))
             seen.add((clip_id, digest))
-    return result
+            yield Clip(file.resolve(), clip_id, digest, title, description)
+
+
+def scan(root: Path, account: str) -> list[Clip]:
+    """Compatibility wrapper for callers that need the entire clip list."""
+    return list(iter_scan(root, account))
 
 
 def ledger(path: Path):

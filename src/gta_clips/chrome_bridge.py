@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from .browser_upload import ledger, scan, exists, allowed, account_block
+from .browser_upload import ledger, scan, iter_scan, exists, allowed, account_block
 from .browser_schedule import posting_spacing
 from .db import worker_lock, WorkerBusy
 
@@ -86,7 +86,9 @@ class Queue:
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             # Expired uploads stay held in the old ledger: never retry an uncertain post.
-            db.execute("UPDATE chrome_jobs SET state='expired',detail='Inspect Studio before retrying' WHERE state IN ('reserved','uploading') AND expires<=?", (now,))
+            db.execute("UPDATE chrome_jobs SET state='delivery_expired',detail='Job delivery expired before upload' WHERE state='reserved' AND expires<=?", (now,))
+            db.execute("UPDATE chrome_test_accounts SET state='pending',detail='Retrying delivery before any upload' WHERE state='reserved' AND (run_id,account) IN (SELECT t.run_id,t.account FROM chrome_test_jobs t JOIN chrome_jobs j ON j.id=t.job_id WHERE j.state='delivery_expired' AND NOT EXISTS (SELECT 1 FROM posts p WHERE p.platform='youtube' AND p.account=j.account AND p.clip_id=j.clip_id))")
+            db.execute("UPDATE chrome_jobs SET state='expired',detail='Inspect Studio before retrying' WHERE state='uploading' AND expires<=?", (now,))
             db.execute("UPDATE chrome_test_accounts SET state='held',detail='Test lease expired; inspect Studio' WHERE (run_id,account) IN (SELECT t.run_id,t.account FROM chrome_test_jobs t JOIN chrome_jobs j ON j.id=t.job_id WHERE j.state='expired') AND state IN ('reserved','uploading')")
             if db.execute("SELECT 1 FROM chrome_jobs WHERE state IN ('reserved','uploading')").fetchone():
                 return {"job": None, "reason": "An upload is already in progress"}
@@ -113,7 +115,8 @@ class Queue:
                     self._test_skip(db,test[0],account,"Daily limit or posting interval; limit preserved")
             root = (self.settings.parent / config["ready_folder"]).resolve()
             for _, account, target in sorted(candidates, key=lambda r: (r[0], r[1])):
-                for clip in scan(root, account):
+                tracked = {r[0] for r in db.execute("SELECT clip_id FROM posts WHERE platform='youtube' AND account=?",(account,))}
+                for clip in iter_scan(root, account, skip_ids=tracked):
                     if not clip.file.is_relative_to(root):
                         continue
                     if exists(db, "youtube", account, clip):
@@ -126,7 +129,7 @@ class Queue:
                     payload["channel_label"] = binding[1] if binding else None
                     db.execute("INSERT INTO chrome_jobs VALUES(?,?,?,?,?,?,?,?,?)",
                                (payload["id"], account, clip.clip_id, clip.digest,
-                                json.dumps(payload), "reserved", now, now + LEASE_SECONDS, ""))
+                                json.dumps(payload), "reserved", now, now + 90, ""))
                     if test:
                         db.execute("INSERT INTO chrome_test_jobs VALUES(?,?,?)",(payload["id"],test[0],account))
                         db.execute("UPDATE chrome_test_accounts SET state='reserved' WHERE run_id=? AND account=?",(test[0],account))
@@ -162,7 +165,7 @@ class Queue:
                 if config.get("youtube_transport") != MODE or not target.get("auto_post") or target["channel_id"] != job["channel_id"]:
                     raise ValueError("Account configuration changed")
                 root = (self.settings.parent / config["ready_folder"]).resolve()
-                clip = next((c for c in scan(root, row["account"]) if c.clip_id == row["clip_id"] and c.digest == row["digest"]), None)
+                clip = next((c for c in iter_scan(root, row["account"], only_id=row["clip_id"]) if c.digest == row["digest"]), None)
                 if clip is None or not clip.file.is_relative_to(root) or exists(db, "youtube", row["account"], clip):
                     raise ValueError("Clip changed, disappeared or is already tracked")
                 latest = db.execute("SELECT MAX(started) FROM posts WHERE platform='youtube' AND account=?", (row["account"],)).fetchone()[0]
@@ -300,6 +303,8 @@ def handler_for(queue, token, port):
                 self.send(200, result)
             except (ValueError, KeyError, TypeError, sqlite3.IntegrityError) as exc:
                 self.send(409, {"error": str(exc)[:200]})
+            except (ConnectionError, TimeoutError):
+                logging.warning("Chrome disconnected before receiving the queue response")
             except Exception:
                 logging.exception("Chrome queue request failed")
                 self.send(500, {"error": "Queue unavailable; check local logs"})
