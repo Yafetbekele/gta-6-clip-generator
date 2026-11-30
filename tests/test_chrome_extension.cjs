@@ -31,6 +31,16 @@ vm.runInContext(source+'\nglobalThis.subject={pageAction,identity,youtubeIdentit
   assert.equal(calls[1].args.x,60);assert.equal(calls[1].args.y,40);
   console.log('PASS real mouse input targets the exact tab and control');
 
+  let controlSelector='';
+  const queryControls=document.querySelectorAll;
+  document.querySelectorAll=selector=>{controlSelector=selector; return elements;};
+  elements=[element('Upload videos')];calls.length=0;
+  assert.equal(await context.subject.pageAction(7,'click',['Upload videos']),true);
+  assert(controlSelector.includes('[role="button"]'));
+  assert.equal(calls.filter(x=>x.args.type==='mouseReleased').length,1);
+  document.querySelectorAll=queryControls;
+  console.log('PASS direct dashboard Upload videos includes accessible icon buttons');
+
   let box={x:10,y:1560,width:100,height:40},scrolled=false;
   elements=[element('Publish',{getBoundingClientRect:()=>box,scrollIntoView(){scrolled=true;box={...box,y:20};}})];calls.length=0;
   assert.equal(await context.subject.pageAction(7,'click',['Publish']),true);

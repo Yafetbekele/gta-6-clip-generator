@@ -47,7 +47,7 @@ async function pageAction(tabId, action, value) {
     func: (action, value) => {
       const visible = el => !!el && !!el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden';
       const text = el => (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
-      const controls = () => [...document.querySelectorAll('button, ytcp-button, [role="tab"], [role="radio"], tp-yt-paper-radio-button, ytcp-text-menu')].filter(visible);
+      const controls = () => [...document.querySelectorAll('button, ytcp-button, [role="button"], [role="tab"], [role="radio"], tp-yt-paper-radio-button, ytcp-text-menu')].filter(visible);
       const find = names => controls().filter(el => names.includes(el.getAttribute('aria-label')) || names.includes(text(el)));
       const click = names => {
         let found = find(names);
@@ -216,17 +216,9 @@ async function upload(job) {
     await chrome.debugger.attach({tabId:tab.id}, '1.3'); attached = true;
     heartbeat = setInterval(() => api('/event', {job_id:job.id,event:'heartbeat'}).catch(() => {}), 20000);
     await selectChannel(tab.id, job);
-    await until(() => pageAction(tab.id,'click',['Create']), 'Create');
-    // Upload videos is a menu item rather than a normal button in some layouts.
-    await until(async () => {
-      return await clickFrom(tab.id,() => {
-        const nodes=[...document.querySelectorAll('[role="menuitem"][test-id="upload"]')]
-          .filter(el => el.getClientRects().length && (el.innerText||el.textContent).trim()==='Upload videos');
-        if(nodes.length!==1)return false;
-        nodes[0].scrollIntoView({block:'center',inline:'center',behavior:'instant'});
-        const r=nodes[0].getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};
-      });
-    }, 'Upload videos');
+    // The owned tab opens the dashboard, which has a direct Upload videos
+    // button. This avoids the Create menu's account-dependent hydration race.
+    await until(() => pageAction(tab.id,'click',['Upload videos']), 'Upload videos');
     await until(() => pageAction(tab.id,'fileReady'), 'file picker');
     await identity(tab.id, job.channel_id);
     await api('/event',{job_id:job.id,event:'start',channel_id:job.channel_id});
