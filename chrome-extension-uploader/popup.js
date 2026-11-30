@@ -1,6 +1,10 @@
 const status = document.getElementById('status');
 async function refresh() {
-  const local=await chrome.storage.local.get(['enabled','status','activeJob','backgroundUploads','recentUploads']);
+  const local=await chrome.storage.local.get(['enabled','status','activeJob','backgroundUploads','recentUploads','probeRunning','windowProbeResults']);
+  document.getElementById('probe').disabled=!!local.activeJob||!!local.probeRunning;
+  document.getElementById('start').disabled=!!local.probeRunning;
+  document.getElementById('probe-status').textContent=(local.probeRunning?'Tests running…\n':'')+(local.windowProbeResults||[]).map(r=>
+    r.mode.replaceAll('_',' ')+': '+(r.passed?'PASS':'Needs attention')+'\n'+r.stages.join(' → ')+(r.error?'\n'+r.error:'')+'\nWindow took focus: '+(r.focusStolen?'yes':'no')+'; tab closed: '+(r.closed?'yes':'no')).join('\n\n');
   document.getElementById('background').checked=local.backgroundUploads!==false;
   const recent=document.getElementById('recent');recent.replaceChildren();
   for(const item of local.recentUploads||[]) {
@@ -35,6 +39,13 @@ document.getElementById('start').onclick=async()=>{
   await chrome.storage.local.set({enabled:true});await chrome.runtime.sendMessage({type:'tick'});await refresh();
 };
 document.getElementById('stop').onclick=async()=>{await chrome.storage.local.set({enabled:false});await refresh();};
+document.getElementById('probe').onclick=async()=>{
+  document.getElementById('probe').disabled=true;
+  document.getElementById('probe-status').textContent='Testing quiet windows. Posting is paused. You can close this popup; reopen it for results.';
+  const result=await chrome.runtime.sendMessage({type:'probe-windows'});
+  if(result.error)status.textContent=result.error;
+  await refresh();
+};
 document.getElementById('background').onchange=async e=>{await chrome.storage.local.set({backgroundUploads:e.target.checked});};
 document.getElementById('bind').onclick=async()=>{
   const handle=document.getElementById('handle').value.trim();

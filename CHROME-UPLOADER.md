@@ -58,6 +58,22 @@ Closing a failed tab never clears its held ledger record or retries the clip.
 
 ## Multiple accounts
 
+### Quiet-window comparison
+
+Version 0.1.10 adds **Test quiet windows (no upload)**. It pauses posting and
+compares an inactive tab, a selected tab in an unfocused normal window, and a
+minimized window. It checks the account menu, channel list and empty upload
+dialog, records window focus changes, and closes its own test tabs. It never
+reserves a queue job, chooses a video file or publishes. It leaves the current
+channel selected and refuses to work in an active upload. Results persist in
+the popup and local `windowProbeResults` storage. Posting stays off afterward.
+
+A passing result only establishes menu/upload-screen readiness without a focus
+change. A complete live upload still needs separate verification before using
+that window mode for scheduled posting. Window creation uses Chrome's official
+[windows API](https://developer.chrome.com/docs/extensions/reference/api/windows)
+with `focused:false`; no security settings or browser warning flags are changed.
+
 Only channels accessible from the signed-in Chrome profile can work. Accounts
 that were signed into separate uploader profiles are not copied into this one.
 Sign into the required accounts yourself, using Google's normal account flow.

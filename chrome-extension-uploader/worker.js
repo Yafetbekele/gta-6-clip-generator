@@ -283,6 +283,97 @@ async function tick() {
   } catch(error) { await note(error.message); }
   finally { running = false; }
 }
+
+// Explicit no-file diagnostics. Never reserves a queue job or invokes upload().
+async function runWindowProbe() {
+  const local = await chrome.storage.local.get(['activeJob','probeRunning']);
+  if (running || local.activeJob || local.probeRunning) throw new Error('Wait for the current upload or test to finish first.');
+  running = true;
+  const results=[];
+  try {
+    await chrome.storage.local.set({enabled:false,probeRunning:true,windowProbeResults:[]});
+    const status=await api('/status');
+    const allowed=new Set(status.accounts.map(a=>a.channel_id));
+    for(const mode of ['inactive_tab','unfocused_window','minimized_window']) {
+      let tab,win,attached=false;
+      const focusEvents=[];
+      const listener=id=>focusEvents.push(id);
+      const result={mode,started:Date.now(),stages:[],passed:false,focusStolen:false,closed:false};
+      chrome.windows.onFocusChanged.addListener(listener);
+      try {
+        await note('Testing '+mode.replaceAll('_',' ')+'; no files will be uploaded');
+        if(mode==='inactive_tab') {
+          tab=await chrome.tabs.create({url:'https://www.youtube.com/account',active:false});
+          win=await chrome.windows.get(tab.windowId);
+        } else {
+          win=await chrome.windows.create({url:'https://www.youtube.com/account',type:'normal',focused:false,
+            state:mode==='minimized_window'?'minimized':'normal'});
+          tab=win?.tabs?.[0];
+          if(!tab?.id)throw new Error('Test window did not return its owned tab');
+        }
+        await chrome.debugger.attach({tabId:tab.id},'1.3');attached=true;
+        const snapshot=async()=>{
+          const current=await chrome.windows.get(win.id);
+          const ownTab=await chrome.tabs.get(tab.id);
+          const [dom]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:()=>({visibility:document.visibilityState,documentFocused:document.hasFocus()})});
+          if(mode!=='inactive_tab'&&(win.focused||current.focused||focusEvents.includes(win.id)))result.focusStolen=true;
+          return {windowFocused:current.focused,windowState:current.state,tabActive:ownTab.active,...dom?.result};
+        };
+        result.initial=await snapshot();
+        await until(()=>clickFrom(tab.id,()=>{
+          const el=document.querySelector('#avatar-btn');
+          if(!el?.getClientRects().length)return false;
+          const r=el.getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2};
+        }),'test account menu',20);
+        result.stages.push('account menu');
+        await until(()=>clickFrom(tab.id,()=>{
+          const links=[...document.querySelectorAll('a')].filter(e=>e.getClientRects().length&&(e.innerText||'').trim()==='Switch account');
+          if(links.length!==1)return false;
+          const r=links[0].getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2};
+        }),'test Switch account',20);
+        await until(async()=>{
+          const [r]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:()=>[...document.querySelectorAll('ytd-account-item-renderer')].some(e=>e.getClientRects().length)});
+          return r?.result;
+        },'test channel list',20);
+        result.stages.push('channel list');
+        await snapshot();
+        // Keep the current channel; this test never selects a different account.
+        await chrome.tabs.update(tab.id,{url:'https://studio.youtube.com/'});
+        const channel=await until(()=>pageAction(tab.id,'identity'),'test Studio channel',25);
+        if(!allowed.has(channel))throw new Error('Current channel is outside the configured uploader accounts; test stopped');
+        result.channelId=channel;
+        await until(()=>pageAction(tab.id,'click',['Upload videos']),'test Upload videos button',20);
+        await until(()=>pageAction(tab.id,'fileReady'),'test empty upload dialog',20);
+        result.stages.push('empty upload dialog');
+        result.final=await snapshot();
+        result.passed=!result.focusStolen;
+        if(result.focusStolen)result.error='Test window took focus';
+      } catch(error) {
+        result.error=String(error.message).slice(0,250);
+      } finally {
+        if(win&&mode!=='inactive_tab') {
+          const current=await chrome.windows.get(win.id).catch(()=>null);
+          result.focusStolen ||= !!win.focused||!!current?.focused||focusEvents.includes(win.id);
+        }
+        chrome.windows.onFocusChanged.removeListener(listener);
+        if(attached)await chrome.debugger.detach({tabId:tab.id}).catch(()=>{});
+        if(tab) {
+          await chrome.tabs.remove(tab.id).catch(()=>{});
+          result.closed=!(await chrome.tabs.get(tab.id).catch(()=>null));
+        }
+        result.finished=Date.now();
+        result.passed &&= !result.focusStolen&&result.closed;
+        results.push(result);
+        await chrome.storage.local.set({windowProbeResults:results});
+      }
+    }
+    await note('Quiet-window tests finished. No files uploaded. Open the extension to see results.');
+    return {ok:true,results};
+  } finally {
+    await chrome.storage.local.set({probeRunning:false});
+    running=false;
+  }
+}
 async function alarm() {
   await chrome.alarms.create('clip-queue',{periodInMinutes:1});
 }
@@ -295,6 +386,7 @@ chrome.alarms.onAlarm.addListener(a=>{if(a.name==='clip-queue') tick();});
 chrome.runtime.onMessage.addListener((message, sender, reply)=>{
   if (sender.id !== chrome.runtime.id) return;
   (async()=>{
+    if(message.type==='probe-windows')return await runWindowProbe();
     if(message.type==='status') return await api('/status');
     if(message.type==='tick') { tick(); return {ok:true}; }
     if(message.type==='resume' && typeof message.account==='string') return await api('/resume',{account:message.account});
