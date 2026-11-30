@@ -1,0 +1,62 @@
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const path=require('node:path');
+const vm=require('node:vm');
+const source=fs.readFileSync(path.join(__dirname,'../chrome-extension-uploader/worker.js'),'utf8');
+async function scenario({background, failAt, lostReceipt, createFailure}={}) {
+  const local={enabled:true,recentUploads:[],backgroundUploads:background};
+  if(background===undefined)delete local.backgroundUploads;
+  const calls=[],events=[],noop={addListener(){}};
+  const chrome={
+    tabs:{async create(options){calls.push(['create',options]);if(createFailure)throw Error('No window');return{id:77};},async remove(id){calls.push(['remove',id]);}},
+    debugger:{async attach(){},async detach(target){calls.push(['detach',target]);},async sendCommand(target,method){if(method==='DOM.getDocument')return{root:{nodeId:1}};if(method==='DOM.querySelector')return{nodeId:2};return{};}},
+    storage:{local:{async get(){return{...local};},async set(update){Object.assign(local,update);},async remove(keys){for(const key of keys)delete local[key];}}},
+    runtime:{onInstalled:noop,onStartup:noop,onMessage:noop},alarms:{onAlarm:noop}
+  };
+  const context=vm.createContext({chrome,console,URL,AbortSignal,setTimeout,clearTimeout,
+    setInterval:()=>1,clearInterval(){},events,failAt,lostReceipt});
+  vm.runInContext(source+`
+    selectChannel=async()=>{};
+    identity=async()=>{};
+    pageAction=async(tab,action)=>{
+      if(action===failAt)throw Error('Studio interrupted');
+      if(action==='videoLink')return 'https://youtube.com/shorts/example123';
+      return true;
+    };
+    api=async(path,data)=>{events.push(data);if(lostReceipt&&data.event==='posted')throw Error('Receipt lost');return{ok:true};};
+    globalThis.run=upload;
+  `,context);
+  await context.run({id:'job',account:'test',channel_id:'UC'+'a'.repeat(22),file:'clip.mp4',title:'Title',description:'Credit'});
+  return{local,calls,events};
+}
+(async()=>{
+  let r=await scenario();
+  assert.equal(r.calls[0][1].active,false);
+  assert.deepEqual(r.calls.filter(c=>c[0]==='remove'),[['remove',77]]);
+  assert(r.local.recentUploads[0].confirmed&&r.local.recentUploads[0].recorded);
+  assert(!r.local.activeJob&&!r.local.activeTab);
+  console.log('PASS background is default; confirmed post is recorded and only its owned tab closes');
+
+  r=await scenario({background:false});assert.equal(r.calls[0][1].active,true);
+  console.log('PASS visible mode remains available');
+
+  r=await scenario({failAt:'fill'});
+  assert(r.events.some(e=>e.event==='failed'));
+  assert(!r.events.some(e=>e.event==='posted'));
+  assert.equal(r.local.recentUploads[0].url,'https://youtube.com/shorts/example123');
+  assert.equal(r.local.recentUploads[0].confirmed,false);
+  assert.deepEqual(r.calls.filter(c=>c[0]==='remove'),[['remove',77]]);
+  console.log('PASS interrupted draft link and failure survive closing its owned tab; no repost');
+
+  r=await scenario({lostReceipt:true});
+  assert.equal(r.local.recentUploads[0].confirmed,true);
+  assert.equal(r.local.recentUploads[0].recorded,false);
+  assert(r.events.some(e=>e.event==='failed'));
+  assert.deepEqual(r.calls.filter(c=>c[0]==='remove'),[['remove',77]]);
+  console.log('PASS lost queue receipt retains publication evidence for review');
+
+  r=await scenario({createFailure:true});
+  assert(r.events.some(e=>e.event==='failed'));
+  assert.equal(r.calls.filter(c=>c[0]==='remove').length,0);
+  console.log('PASS tab creation failure releases the attempt without touching other tabs');
+})().catch(e=>{console.error(e);process.exitCode=1;});

@@ -1,6 +1,16 @@
 const status = document.getElementById('status');
 async function refresh() {
-  const local=await chrome.storage.local.get(['enabled','status','activeJob']);
+  const local=await chrome.storage.local.get(['enabled','status','activeJob','backgroundUploads','recentUploads']);
+  document.getElementById('background').checked=local.backgroundUploads!==false;
+  const recent=document.getElementById('recent');recent.replaceChildren();
+  for(const item of local.recentUploads||[]) {
+    const p=document.createElement('p');
+    p.textContent=item.account+': '+(item.recorded?'Posted':item.confirmed?'Published; recording needs review':'Needs review')+(item.error?' — '+item.error:'');
+    if(/^https:\/\/(?:www\.)?(?:youtube\.com\/(?:shorts\/|watch\?v=)|youtu\.be\/)[\w-]+$/.test(item.url||'')) {
+      const a=document.createElement('a');a.href=item.url;a.target='_blank';a.rel='noopener';a.textContent=' Open video or draft';p.append(a);
+    }
+    recent.append(p);
+  }
   document.getElementById('recover').hidden=!local.activeJob;
   const result=await chrome.runtime.sendMessage({type:'status'});
   if(result.error) {status.textContent=result.error;return;}
@@ -25,6 +35,7 @@ document.getElementById('start').onclick=async()=>{
   await chrome.storage.local.set({enabled:true});await chrome.runtime.sendMessage({type:'tick'});await refresh();
 };
 document.getElementById('stop').onclick=async()=>{await chrome.storage.local.set({enabled:false});await refresh();};
+document.getElementById('background').onchange=async e=>{await chrome.storage.local.set({backgroundUploads:e.target.checked});};
 document.getElementById('bind').onclick=async()=>{
   const handle=document.getElementById('handle').value.trim();
   const result=await chrome.runtime.sendMessage({type:'bind',handle});

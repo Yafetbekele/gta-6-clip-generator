@@ -2,7 +2,7 @@
 
 This replacement runs in the Chrome profile where you install the extension.
 It opens its own Studio tab, verifies the target channel ID, posts one clip and
-closes only that tab after confirmation. Existing tabs remain untouched.
+closes only that tab after the attempt ends. Existing tabs remain untouched.
 The computer must remain awake with Chrome running. There are no AI calls.
 
 ## Install and review
@@ -42,6 +42,20 @@ bypassed. Once the batch ends, the queue stays in test mode and does not start
 regular posting. Results appear in the popup and `chrome_test_accounts` in the
 existing browser ledger.
 
+## Background tabs
+
+**Upload in background tabs** is enabled by default. The uploader creates its
+own inactive tab without selecting it or focusing a window. Chrome and the
+computer must remain running; this is not a browserless service. Chrome's
+debugging banner remains visible. This mode has code-level coverage but still
+needs a live upload test. YouTube may delay work in inactive tabs; turn the
+option off to use visible tabs on a later attempt if this occurs. Changing the
+option applies to the next upload, not an attempt already in progress.
+
+The last 30 attempt results are kept locally before tab cleanup, including the
+public confirmation status, queue receipt status, errors and available links.
+Closing a failed tab never clears its held ledger record or retries the clip.
+
 ## Multiple accounts
 
 Only channels accessible from the signed-in Chrome profile can work. Accounts
@@ -67,7 +81,9 @@ then using the popup's account-specific Resume button.
 - One active upload across every extension instance connected to this queue.
 - Confirmed posts enter the old ledger, so switching transports does not reset
   history. Expired/uncertain uploads remain held, never automatically retried.
-- Failed tabs remain open; only the affected account pauses. Inspect Studio
+- Finished attempt tabs close after their result is saved, including failures.
+  The popup's **Recent upload results** keeps the latest 30 results with any
+  available video/draft link. Only the affected account pauses. Inspect Studio
   before resuming. Resume does not erase held duplicate records.
 - Closing Chrome, cancelling its debugger banner, or shutting down the computer
   can interrupt an upload. Inspect any draft/public post before taking action.

@@ -206,12 +206,12 @@ async function selectChannel(tabId, job) {
 }
 
 async function upload(job) {
-  // YouTube defers menu hydration in background tabs. Use an owned foreground
-  // tab for interactive uploads; leave every pre-existing tab untouched.
-  const tab = await chrome.tabs.create({url: 'https://studio.youtube.com/channel/' + job.channel_id, active:true});
-  let attached = false, posted = false, heartbeat;
+  const {backgroundUploads = true} = await chrome.storage.local.get('backgroundUploads');
+  let tab, attached = false, confirmed = false, posted = false, heartbeat, url = '', failure = '';
   try {
+    tab = await chrome.tabs.create({url: 'https://studio.youtube.com/channel/' + job.channel_id, active:!backgroundUploads});
     await chrome.storage.local.set({activeJob: job.id, activeTab: tab.id});
+    await note('Preparing upload on ' + job.account + (backgroundUploads ? ' in a background tab' : ''));
     // Active debugger sessions keep the service worker alive through long uploads.
     await chrome.debugger.attach({tabId:tab.id}, '1.3'); attached = true;
     heartbeat = setInterval(() => api('/event', {job_id:job.id,event:'heartbeat'}).catch(() => {}), 20000);
@@ -234,7 +234,7 @@ async function upload(job) {
     await until(() => pageAction(tab.id,'click',['Visibility']),'visibility tab');
     await until(() => pageAction(tab.id,'click',['Public']),'public visibility');
     await until(() => pageAction(tab.id,'publicSelected'),'confirmed public visibility');
-    const url = await pageAction(tab.id,'videoLink');
+    url = await pageAction(tab.id,'videoLink');
     if (!/^https:\/\/(?:www\.)?(?:youtube\.com\/(?:shorts\/|watch\?v=)|youtu\.be\/)[\w-]+$/.test(url)) throw new Error('Missing publication URL');
     await identity(tab.id, job.channel_id);
     // Stop button takes effect before the irreversible publish action too.
@@ -242,18 +242,31 @@ async function upload(job) {
     await until(() => pageAction(tab.id,'click',['Publish']),'Publish');
     await note('Waiting for YouTube to confirm publication on ' + job.account);
     await until(() => pageAction(tab.id,'published',url),'publication confirmation',300);
+    confirmed = true;
     await api('/event',{job_id:job.id,event:'posted',channel_id:job.channel_id,url});
     posted = true;
     await note('Posted on ' + job.account + ': ' + url);
   } catch (error) {
-    await api('/event',{job_id:job.id,event:'failed',detail:String(error.message).slice(0,250)}).catch(() => {});
+    failure = String(error.message).slice(0,250);
+    if (tab && !url) url = await pageAction(tab.id,'videoLink').catch(() => '') || '';
+    if (!/^https:\/\/(?:www\.)?(?:youtube\.com\/(?:shorts\/|watch\?v=)|youtu\.be\/)[\w-]+$/.test(url)) url = '';
+    await api('/event',{job_id:job.id,event:'failed',detail:(failure + (url ? ' Draft: ' + url : '')).slice(0,300)}).catch(() => {});
     await note(job.account + ': ' + error.message);
-    // Leave uncertain or failed drafts open for inspection. Never auto-retry them.
   } finally {
     clearInterval(heartbeat);
-    if (attached) await chrome.debugger.detach({tabId:tab.id}).catch(()=>{});
-    if (posted) await chrome.tabs.remove(tab.id).catch(()=>{});
-    await chrome.storage.local.remove(['activeJob','activeTab']);
+    // Preserve the result before closing our tab, including uncertain drafts.
+    // This never clears the ledger hold or causes a failed clip to be retried.
+    try {
+      const {recentUploads = []} = await chrome.storage.local.get('recentUploads');
+      await chrome.storage.local.set({recentUploads:[{
+        jobId:job.id, account:job.account, channelId:job.channel_id,
+        tabId:tab?.id, url, confirmed, recorded:posted, error:failure, finished:Date.now()
+      },...recentUploads].slice(0,30)});
+    } finally {
+      if (attached) await chrome.debugger.detach({tabId:tab.id}).catch(()=>{});
+      if (tab) await chrome.tabs.remove(tab.id).catch(()=>{});
+      await chrome.storage.local.remove(['activeJob','activeTab']);
+    }
   }
 }
 
