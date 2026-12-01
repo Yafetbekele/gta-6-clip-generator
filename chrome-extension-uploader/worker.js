@@ -62,7 +62,7 @@ async function pageAction(tabId, action, value, world) {
   const [result] = await executePageScript({
     // YouTube's share dialog uses its page-world DOM compatibility layer.
     // Read only the final public confirmation there; credentials never enter it.
-    world: world || (action === 'published' ? 'MAIN' : 'ISOLATED'),
+    world: world || (['published','contentPublished'].includes(action) ? 'MAIN' : 'ISOLATED'),
     target: {tabId}, args: [action, value ?? null],
     func: (action, value) => {
       const visible = el => !!el && !!el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden';
@@ -120,6 +120,26 @@ async function pageAction(tabId, action, value, world) {
           (el.getAttribute('aria-checked') === 'true' || el.hasAttribute('checked')));
       }
       if (action === 'videoLink') return document.querySelector('a#video-link')?.href || '';
+      if (action === 'contentPublished') {
+        if(identity()!==value.channel_id)return false;
+        let id;
+        try {
+          const u=new URL(value.url);
+          if(u.protocol!=='https:'||!['youtube.com','www.youtube.com','youtu.be'].includes(u.hostname))return false;
+          id=u.hostname==='youtu.be'?u.pathname.slice(1):u.pathname.startsWith('/shorts/')?u.pathname.slice(8):u.pathname==='/watch'?u.searchParams.get('v'):null;
+          if(!id||!/^[\w-]+$/.test(id))return false;
+        } catch{return false;}
+        const title=value.title.replace(/\s+/g,' ').trim();
+        return [...document.querySelectorAll('a')].some(a=>{
+          if(!visible(a)||text(a)!==title)return false;
+          const link=new URL(a.href,location.href);
+          if(link.origin!==location.origin||link.pathname!=='/video/'+id+'/edit')return false;
+          const label=(a.getAttribute('aria-label')||'').replace(/\s+/g,' ').trim();
+          if(!label.startsWith(title+', '))return false;
+          const metadata=label.slice(title.length+2);
+          return /(?:^|,\s*)Public(?:,|$)/.test(metadata)&&!/(?:^|,\s*)(?:Private|Unlisted|Draft)(?:,|$)/.test(metadata);
+        });
+      }
       if (action === 'published') {
         const heading = [...document.querySelectorAll('ytcp-video-share-dialog #dialog-title,[role="heading"],h1,h2,h3')]
           .some(el => visible(el) && text(el) === 'Video published');
@@ -254,9 +274,26 @@ async function openUploadDialog(tabId) {
   }
 }
 
+async function confirmPublication(tabId,job,url) {
+  try {
+    await until(()=>pageAction(tabId,'published',url),'publication dialog',20);
+    return 'publication dialog';
+  } catch(error) {
+    if(!String(error.message).startsWith('Stopped at publication dialog;'))throw error;
+  }
+  // The new Studio dialog is not consistently readable. Verify the exact
+  // uploaded video in its owner's content list instead of publishing again.
+  await chrome.tabs.update(tabId,{url:'https://studio.youtube.com/channel/'+job.channel_id+'/content'});
+  await identity(tabId,job.channel_id);
+  await until(()=>pageAction(tabId,'contentPublished',{channel_id:job.channel_id,title:job.title,url}),
+    'public video in the correct channel content list',90);
+  return 'public content list';
+}
+
 async function upload(job) {
   const {backgroundUploads = true} = await chrome.storage.local.get('backgroundUploads');
   let tab, attached = false, confirmed = false, posted = false, heartbeat, url = '', failure = '';
+  let confirmationMethod='';
   let ownedWindow,windowFocusedDuringUpload=false;
   const focusEvents=[];
   const onWindowFocus=id=>focusEvents.push(id);
@@ -299,7 +336,7 @@ async function upload(job) {
     if (!(await chrome.storage.local.get('enabled')).enabled) throw new Error('Posting stopped before Publish');
     await until(() => pageAction(tab.id,'click',['Publish']),'Publish');
     await note('Waiting for YouTube to confirm publication on ' + job.account);
-    await until(() => pageAction(tab.id,'published',url),'publication confirmation',300);
+    confirmationMethod=await confirmPublication(tab.id,job,url);
     confirmed = true;
     await api('/event',{job_id:job.id,event:'posted',channel_id:job.channel_id,url});
     posted = true;
@@ -326,7 +363,7 @@ async function upload(job) {
       await chrome.storage.local.set({recentUploads:[{
         jobId:job.id, account:job.account, channelId:job.channel_id,
         tabId:tab?.id, windowId:ownedWindow?.id,windowMode:backgroundUploads?'unfocused_window':'visible_tab',
-        windowFocusedDuringUpload,url,confirmed,recorded:posted,error:failure,finished:Date.now()
+        windowFocusedDuringUpload,url,confirmed,confirmationMethod,recorded:posted,error:failure,finished:Date.now()
       },...recentUploads].slice(0,30)});
     } finally {
       if (attached) await chrome.debugger.detach({tabId:tab.id}).catch(()=>{});

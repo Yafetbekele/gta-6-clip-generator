@@ -59,6 +59,13 @@ Closing a failed tab never clears its held ledger record or retries the clip.
 Results also record whether the unfocused upload window received focus during
 the attempt, so a confirmed post alone is not treated as proof of quiet operation.
 
+The unfocused-window live test published successfully without receiving focus
+on November 30, 2026, and its owned tab closed. The old success-dialog reader
+missed that publication. Version 0.1.15 adds a fallback that checks the exact
+video ID, title, channel ID and explicit Public status in the owner's content
+list. The fallback has code-level coverage and still needs a live run. It does
+not press Publish again or accept private, unlisted or draft rows as success.
+
 ## Multiple accounts
 
 ### Quiet-window comparison
