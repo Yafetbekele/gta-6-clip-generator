@@ -241,7 +241,37 @@ class QueueTests(unittest.TestCase):
 
     def test_second_start_does_not_send_file_twice(self):
         job=self.job();self.event(job,'start')
-        with self.assertRaisesRegex(ValueError,'already started'):self.event(job,'start')
+        # A retried start (lost reply) confirms the same hold; it never adds a second one.
+        self.assertTrue(self.event(job,'start')['already_started'])
+        with self.queue.db() as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM posts').fetchone()[0], 1)
+        self.event(job,'failed',detail='Stopped')
+        with self.assertRaises(ValueError):self.event(job,'start')
+
+    def test_bad_ready_file_pauses_only_its_own_account(self):
+        self.cfg['accounts']['alpha']={'youtube':{'channel_id':'UC'+'b'*22,'auto_post':True}}
+        self.write_config()
+        bad=self.root/'ready/2026-11-27/alpha'; bad.mkdir()
+        (bad/'0100 broken.mp4').write_bytes(b'x'); (bad/'0100 broken.txt').write_text('no metadata')
+        job=self.queue.next(100000)['job']
+        self.assertEqual(job['account'],'first')
+        attention={a['account']:a['detail'] for a in self.queue.status()['attention']}
+        self.assertIn('broken', attention['alpha'])
+        self.assertNotIn('first', attention)
+
+    def test_finish_test_is_explicit_and_keeps_holds(self):
+        self.queue.begin_test()
+        job=self.job();self.event(job,'start')
+        with self.assertRaisesRegex(ValueError,'current upload'):self.queue.finish_test(now=100002)
+        self.event(job,'failed',detail='Draft left in Studio')
+        self.assertIsNone(self.job(now=100003))
+        self.assertIn('paused for review', self.queue.next(100003)['reason'])
+        self.queue.finish_test(now=100004)
+        self.assertIsNone(self.queue.status()['test_accounts'])
+        with self.queue.db() as db:
+            self.assertEqual(db.execute('SELECT state FROM posts').fetchone()[0],'held')
+            self.assertTrue(db.execute("SELECT 1 FROM chrome_attention WHERE account='first'").fetchone())
+        with self.assertRaisesRegex(ValueError,'No test run'):self.queue.finish_test()
 
     def test_configuration_change_after_reservation_stops_upload(self):
         job=self.job()

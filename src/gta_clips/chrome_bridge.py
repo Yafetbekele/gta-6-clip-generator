@@ -126,11 +126,17 @@ class Queue:
             root = (self.settings.parent / config["ready_folder"]).resolve()
             for _, account, target in sorted(candidates, key=lambda r: (r[0], r[1])):
                 tracked = {r[0] for r in db.execute("SELECT clip_id FROM posts WHERE platform='youtube' AND account=?",(account,))}
-                for clip in iter_scan(root, account, skip_ids=tracked):
-                    if not clip.file.is_relative_to(root):
-                        continue
-                    if exists(db, "youtube", account, clip):
-                        continue
+                try:
+                    clip = next((c for c in iter_scan(root, account, skip_ids=tracked)
+                                 if c.file.is_relative_to(root) and not exists(db, "youtube", account, c)), None)
+                except (ValueError, OSError) as exc:
+                    # One bad ready file pauses only its own account, visibly, until fixed.
+                    detail = f"Ready folder needs fixing before this account can post: {exc}"[:300]
+                    logging.warning("Skipped %s: %s", account, detail)
+                    db.execute("INSERT OR IGNORE INTO chrome_attention VALUES(?,?,?)", (account, detail, now))
+                    if test:self._test_skip(db,test[0],account,detail)
+                    continue
+                if clip is not None:
                     payload = {"id": secrets.token_urlsafe(24), "account": account,
                                "channel_id": target["channel_id"], "clip_id": clip.clip_id,
                                "file": str(clip.file), "title": clip.title, "description": clip.description}
@@ -146,7 +152,7 @@ class Queue:
                     return {"job": payload}
                 if test:self._test_skip(db,test[0],account,"No unposted ready clips")
             if test:
-                return {"job":None,"reason":"One-per-account test finished; inspect the test results before enabling regular posting"}
+                return {"job":None,"reason":"Test run is paused for review. Use “Finish test and resume regular posting” when the results look right."}
         return {"job": None, "reason": "Waiting for clips, posting interval, login attention or daily quota"}
 
     def job_status(self, data, now=None):
@@ -199,6 +205,14 @@ class Queue:
             if not (late_receipt or late_failure) and (row['state'] not in ('reserved', 'uploading') or row['expires'] <= now):
                 raise ValueError('Job expired or finished; inspect Studio')
             if action == "start":
+                if row["state"] == "uploading":
+                    # Retried start whose first reply was lost. The extension retries
+                    # only before it sends a file, so this simply confirms the same hold.
+                    saved = db.execute("SELECT state,digest FROM posts WHERE platform='youtube' AND account=? AND clip_id=?", (row["account"], row["clip_id"])).fetchone()
+                    if not saved or saved["state"] != "held" or saved["digest"] != row["digest"]:
+                        raise ValueError("Upload was already started")
+                    db.execute("UPDATE chrome_jobs SET expires=? WHERE id=?", (now + LEASE_SECONDS, row["id"]))
+                    return {"ok": True, "already_started": True}
                 if row["state"] != "reserved":
                     raise ValueError("Upload was already started")
                 # Revalidate identity, ownership, file digest, quota and mode before sending a file.
@@ -251,6 +265,20 @@ class Queue:
                 if re.fullmatch(r'UC[\w-]{22}',targets.get('youtube',{}).get('channel_id','')):
                     db.execute("INSERT INTO chrome_test_accounts VALUES(?,?,'pending','')",(run,account))
         return run
+
+    def finish_test(self, now=None):
+        """End the active test run on the user's explicit request. Holds stay held."""
+        now = time.time() if now is None else now
+        with self.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            test = db.execute("SELECT id FROM chrome_test_runs WHERE active=1 ORDER BY started DESC LIMIT 1").fetchone()
+            if not test:
+                raise ValueError('No test run is active')
+            if db.execute("SELECT 1 FROM chrome_jobs WHERE state IN ('reserved','uploading') AND expires>?", (now,)).fetchone():
+                raise ValueError('Wait for the current upload to finish before ending the test')
+            db.execute("UPDATE chrome_test_accounts SET state='skipped',detail='Test finished manually before this account ran' WHERE run_id=? AND state='pending'", (test[0],))
+            db.execute('UPDATE chrome_test_runs SET active=0 WHERE active=1')
+        return {'ok': True, 'run': test[0]}
 
     def bind(self, data):
         channel = data.get("channel_id", "")
@@ -336,6 +364,8 @@ def handler_for(queue, token, port):
                     result = queue.event(data)
                 elif self.path == '/job-status':
                     result = queue.job_status(data)
+                elif self.path == "/finish-test" and data.get("confirm") is True:
+                    result = queue.finish_test()
                 elif self.path == "/bind":
                     result = queue.bind(data)
                 elif self.path == "/resume" and isinstance(data.get("account"), str):

@@ -1,6 +1,6 @@
 const status = document.getElementById('status');
 async function refresh() {
-  const local=await chrome.storage.local.get(['enabled','status','activeJob','backgroundUploads','recentUploads','probeRunning','windowProbeResults']);
+  const local=await chrome.storage.local.get(['enabled','status','activeJob','backgroundUploads','recentUploads','probeRunning','windowProbeResults','rejectedResults']);
   document.getElementById('probe').disabled=!!local.activeJob||!!local.probeRunning;
   document.getElementById('start').disabled=!!local.probeRunning;
   document.getElementById('probe-status').textContent=(local.probeRunning?'Tests running…\n':'')+(local.windowProbeResults||[]).map(r=>
@@ -21,6 +21,11 @@ async function refresh() {
   if(result.error) {status.textContent=result.error;return;}
   status.textContent=(local.enabled?'Posting ON':'Posting OFF')+'\nTransport: '+result.mode+'\n'+(local.status||'Connected');
   if(result.test_accounts)status.textContent+='\n\nTEST RUN\n'+result.test_accounts.map(a=>a.account+': '+a.state+(a.detail?' — '+a.detail:'')).join('\n');
+  document.getElementById('finish-test').hidden=!result.test_accounts;
+  const rejected=document.getElementById('rejected');rejected.replaceChildren();
+  for(const item of local.rejectedResults||[]) {
+    const p=document.createElement('p');p.textContent=new Date(item.at).toLocaleString()+': '+item.event+' result refused: '+item.rejected;rejected.append(p);
+  }
   const attention=document.getElementById('attention');attention.replaceChildren();
   for(const item of result.attention||[]) {
     const p=document.createElement('p');p.textContent=item.account+': '+item.detail;
@@ -52,6 +57,12 @@ document.getElementById('bind').onclick=async()=>{
   const handle=document.getElementById('handle').value.trim();
   const result=await chrome.runtime.sendMessage({type:'bind',handle});
   status.textContent=result.error||'Channel handle saved. Its exact channel ID will still be checked before every upload.';
+};
+document.getElementById('finish-test').onclick=async()=>{
+  if(!confirm('End the test run? Accounts that have not run yet are marked skipped. Held clips and attention items stay as they are. Posting resumes only while automatic posting is started.'))return;
+  const result=await chrome.runtime.sendMessage({type:'finish-test'});
+  if(result.error){status.textContent=result.error;return;}
+  await refresh();
 };
 document.getElementById('recover').onclick=async()=>{
   const result=await chrome.runtime.sendMessage({type:'recover'});

@@ -33,14 +33,24 @@ async function queueResult(event) {
 async function flushResults(attempts=1) {
   const {pendingResults=[]}=await chrome.storage.local.get('pendingResults');
   for(const event of pendingResults) {
+    let rejected='';
     for(let attempt=0;;attempt++) {
       try {await api('/event',event);break;}
-      catch(error) {if(error.permanent||attempt+1>=attempts)throw error;await pause(1000*(attempt+1));}
+      catch(error) {
+        // The queue refused this result outright. Keep it for review instead of
+        // retrying it forever ahead of every other account; the job stays held.
+        if(error.permanent){rejected=String(error.message).slice(0,200);break;}
+        if(attempt+1>=attempts)throw error;
+        await pause(1000*(attempt+1));
+      }
     }
-    const current=await chrome.storage.local.get(['pendingResults','recentUploads']);
+    const current=await chrome.storage.local.get(['pendingResults','recentUploads','rejectedResults']);
     await chrome.storage.local.set({
       pendingResults:(current.pendingResults||[]).filter(e=>e.job_id!==event.job_id),
-      recentUploads:(current.recentUploads||[]).map(r=>r.jobId===event.job_id&&event.event==='receipt'?{...r,recorded:true,error:''}:r)
+      rejectedResults:rejected?[{...event,rejected,at:Date.now()},...(current.rejectedResults||[])].slice(0,20):(current.rejectedResults||[]),
+      recentUploads:(current.recentUploads||[]).map(r=>r.jobId!==event.job_id?r:
+        rejected?{...r,error:'Queue rejected the '+event.event+' result: '+rejected}:
+        event.event==='receipt'?{...r,recorded:true,error:''}:r)
     });
   }
 }
@@ -397,7 +407,15 @@ async function upload(job) {
     // button. This avoids the Create menu's account-dependent hydration race.
     await openUploadDialog(tab.id);
     await identity(tab.id, job.channel_id);
-    await api('/event',{job_id:job.id,event:'start',channel_id:job.channel_id});
+    // Retry only the start record, and only before any file is sent. The queue
+    // treats a repeated start for the same job as the same hold, never a new one.
+    for(let attempt=0;;attempt++) {
+      try {await api('/event',{job_id:job.id,event:'start',channel_id:job.channel_id});break;}
+      catch(error) {
+        if(error.permanent||attempt>=2)throw new Error('Local queue did not confirm the upload start; this tab sent no file. '+error.message);
+        await pause(2000*(attempt+1));
+      }
+    }
     const doc = await chrome.debugger.sendCommand({tabId:tab.id},'DOM.getDocument',{depth:0});
     const node = await chrome.debugger.sendCommand({tabId:tab.id},'DOM.querySelector',{nodeId:doc.root.nodeId,selector:'input[type="file"]'});
     if (!node.nodeId) throw new Error('Studio file input missing');
@@ -597,6 +615,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply)=>{
     if(message.type==='status') return await api('/status');
     if(message.type==='tick') { tick(); return {ok:true}; }
     if(message.type==='resume' && typeof message.account==='string') return await api('/resume',{account:message.account});
+    if(message.type==='finish-test') return await api('/finish-test',{confirm:true});
     if(message.type==='bind' && typeof message.handle==='string') {
       const [tab]=await chrome.tabs.query({active:true,currentWindow:true});
       if(!tab?.url?.startsWith('https://studio.youtube.com/'))throw new Error('Open the intended Studio channel in the active tab first.');

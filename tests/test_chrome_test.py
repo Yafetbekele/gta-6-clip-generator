@@ -77,6 +77,16 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(data['accounts'][0]['state'], 'posted')
         self.assertIsNone(self.q.next()['job'])
 
+    def test_regular_posting_resumes_only_after_explicit_finish(self):
+        run = prepare(self.q, ['first'])
+        now = [0]
+        def sleep(seconds):
+            now[0] += seconds
+        watch(self.q, run, self.root / 'report.json', timeout=1, poll=1, retries=0, clock=lambda: now[0], sleep=sleep)
+        self.assertIsNone(self.q.next()['job'])
+        self.q.finish_test()
+        self.assertEqual(self.q.next()['job']['account'], 'first')
+
     def test_monitor_retries_preflight_only_once(self):
         run = prepare(self.q, ['first'])
         attempts = []

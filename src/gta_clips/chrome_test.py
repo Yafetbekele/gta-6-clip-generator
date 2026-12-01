@@ -116,7 +116,8 @@ def watch(queue, run, report, timeout=900, poll=5, retries=1, clock=time.monoton
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--settings', type=Path, default=Path('browser-upload.json'))
-    parser.add_argument('--accounts', nargs='+', required=True)
+    parser.add_argument('--accounts', nargs='+')
+    parser.add_argument('--finish', action='store_true', help='End the active test run after reviewing it; holds stay held')
     parser.add_argument('--resume-preflight', action='store_true')
     parser.add_argument('--timeout', type=int, default=900)
     parser.add_argument('--preflight-retries', type=int, choices=(0, 1), default=1)
@@ -125,10 +126,16 @@ def main():
     if not 30 <= args.timeout <= 3600:
         parser.error('timeout must be 30–3600 seconds')
     queue = Queue(args.settings)
+    if args.finish:
+        result = queue.finish_test()
+        print(f"Test run {result['run']} finished. Regular posting resumes only while the extension's posting is on.", flush=True)
+        return 0
+    if not args.accounts:
+        parser.error('--accounts is required unless --finish is used')
     run = prepare(queue, args.accounts, args.resume_preflight)
     report = args.report or queue.state / 'chrome-test-report.json'
     data = watch(queue, run, report, timeout=args.timeout, retries=args.preflight_retries)
-    print(f'Report saved to {report}. Regular posting remains in test mode.', flush=True)
+    print(f'Report saved to {report}. Test mode stays on until you finish it (popup button or --finish).', flush=True)
     return 0 if data['complete'] and all(a['state'] == 'posted' for a in data['accounts']) else 1
 
 
