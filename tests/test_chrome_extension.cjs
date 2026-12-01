@@ -3,7 +3,7 @@ const fs=require('node:fs');
 const vm=require('node:vm');
 const path=require('node:path');
 const source=fs.readFileSync(path.join(__dirname,'../chrome-extension-uploader/worker.js'),'utf8');
-const calls=[];let elements=[];let home=null;let scriptWorld;
+const calls=[];let elements=[];let home=null;let scriptWorld;let focusWorks=true;
 const noop={addListener(){}};
 function element(label,extra={}) {
   return {innerText:label,textContent:label,children:[],disabled:false,
@@ -11,10 +11,13 @@ function element(label,extra={}) {
     getAttribute:name=>name==='aria-label'?label:null,contains:()=>false,hasAttribute:()=>false,scrollIntoView(){},
     click(){throw new Error('Synthetic DOM click must not be used');},...extra};
 }
-const document={querySelectorAll:()=>elements,querySelector:()=>home};
+const document={querySelectorAll:()=>elements,querySelector:()=>home,activeElement:null};
 const chrome={
   scripting:{async executeScript({func,args=[],world}){scriptWorld=world;return [{result:func(...args)}];}},
   debugger:{async sendCommand(target,method,args){calls.push({target,method,args});
+    if(method==='Runtime.evaluate')return{result:{objectId:'editor'}};
+    if(method==='DOM.requestNode')return{nodeId:15};
+    if(method==='DOM.focus'&&focusWorks)document.activeElement=elements[0];
     if(method==='Input.insertText')elements[0].textContent=args.text;
   }},
   runtime:{onInstalled:noop,onStartup:noop,onMessage:noop,id:'test'},
@@ -69,9 +72,15 @@ vm.runInContext(source+'\nglobalThis.subject={pageAction,identity,youtubeIdentit
 
   elements=[element('Title',{isContentEditable:true,textContent:'old'})];calls.length=0;
   assert.equal(await context.subject.pageAction(7,'fill',{label:'Title',text:'New title'}),true);
-  assert.deepEqual(calls.map(x=>x.method),['Input.dispatchMouseEvent','Input.dispatchMouseEvent','Input.dispatchMouseEvent','Input.dispatchKeyEvent','Input.dispatchKeyEvent','Input.insertText']);
+  assert.deepEqual(calls.map(x=>x.method),['Runtime.evaluate','DOM.requestNode','DOM.focus','Runtime.releaseObject','Input.dispatchKeyEvent','Input.dispatchKeyEvent','Input.insertText']);
   assert.equal(calls.at(-1).args.text,'New title');
-  console.log('PASS editor uses keyboard input and verifies the resulting text');
+  console.log('PASS exact editor focus is verified before keyboard input and resulting text verification');
+
+  focusWorks=false;document.activeElement=null;calls.length=0;
+  assert.equal(await context.subject.pageAction(7,'fill',{label:'Title',text:'Another title'}),false);
+  assert(!calls.some(c=>c.method.startsWith('Input.')));
+  focusWorks=true;
+  console.log('PASS failed editor focus sends no selection or typing commands');
 
   home={getAttribute:()=>'/channel/UC'+'b'.repeat(22)};calls.length=0;
   await assert.rejects(context.subject.identity(7,'UC'+'a'.repeat(22)),/Wrong channel/);

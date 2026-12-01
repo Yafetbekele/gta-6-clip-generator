@@ -92,6 +92,28 @@ async function clickFrom(tabId, func, args=[]) {
   return await trustedClick(tabId,r?.result);
 }
 
+async function focusEditor(tabId,label) {
+  const target={tabId};
+  const selected=await chrome.debugger.sendCommand(target,'Runtime.evaluate',{
+    expression:'(()=>{const fields=[...document.querySelectorAll(\'[contenteditable="true"][role="textbox"],input,textarea\')].filter(e=>e.getClientRects().length&&e.getAttribute("aria-label")==='+JSON.stringify(label)+');return fields.length===1?fields[0]:null;})()',
+    returnByValue:false
+  });
+  if(selected.exceptionDetails)throw new Error('Could not resolve the exact metadata editor');
+  const objectId=selected.result?.objectId;
+  if(!objectId)return false;
+  try {
+    const {nodeId}=await chrome.debugger.sendCommand(target,'DOM.requestNode',{objectId});
+    if(!nodeId)return false;
+    await chrome.debugger.sendCommand(target,'DOM.focus',{nodeId});
+    const [focused]=await executePageScript({target,world:'MAIN',args:[label],func:label=>{
+      const fields=[...document.querySelectorAll('[contenteditable="true"][role="textbox"],input,textarea')]
+        .filter(e=>e.getClientRects().length&&e.getAttribute('aria-label')===label);
+      return fields.length===1&&document.activeElement===fields[0];
+    }});
+    return focused?.result===true;
+  } finally {await chrome.debugger.sendCommand(target,'Runtime.releaseObject',{objectId}).catch(()=>{});}
+}
+
 // Runs in the owned Studio tab. Deliberately supports known labels only and
 // refuses ambiguous controls instead of clicking by screen coordinates.
 async function pageAction(tabId, action, value, world) {
@@ -204,7 +226,10 @@ async function pageAction(tabId, action, value, world) {
   const response=result?.result;
   if(response?.click)return await trustedClick(tabId,response.click);
   if(response?.edit) {
-    await trustedClick(tabId,response.edit);
+    // A background-tab coordinate click can miss the editor while still
+    // returning successfully. Focus the exact DOM node and verify it before
+    // Ctrl+A, so keyboard input cannot act on the page or another editor.
+    if(!await focusEditor(tabId,response.edit.label))return false;
     await chrome.debugger.sendCommand({tabId},'Input.dispatchKeyEvent',{type:'keyDown',key:'a',code:'KeyA',windowsVirtualKeyCode:65,modifiers:2});
     await chrome.debugger.sendCommand({tabId},'Input.dispatchKeyEvent',{type:'keyUp',key:'a',code:'KeyA',windowsVirtualKeyCode:65,modifiers:2});
     await chrome.debugger.sendCommand({tabId},'Input.insertText',{text:response.edit.text});

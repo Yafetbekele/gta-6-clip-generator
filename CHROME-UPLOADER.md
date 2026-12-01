@@ -168,6 +168,13 @@ be restarted after updating the Python handler. Regression tests cover durable
 receipts, cleanup ordering, restart recovery, and checked audience state; a fresh
 live background run is still required after loading this version.
 
+The 0.1.17 Fortnite live check stopped at title entry but correctly cleared its
+busy flag, saved the draft link, and held the account. Version 0.1.18 explicitly
+focuses the uniquely labelled editor with `DOM.focus` and verifies the active
+element before keyboard input. If focus is not verified, no selection/typing
+commands are sent. The existing Fortnite draft remains held to avoid duplicates;
+this title-entry change still needs a fresh live test after manual reload.
+
 Queue tests cover authentication, website-origin rejection, channel mismatches,
 changed files, pacing, duplicate history, uncertain outcomes and restart leases.
 Full Studio compatibility still requires a live test in the chosen Chrome
