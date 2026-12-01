@@ -9,7 +9,8 @@ async function refresh() {
   const recent=document.getElementById('recent');recent.replaceChildren();
   for(const item of local.recentUploads||[]) {
     const p=document.createElement('p');
-    p.textContent=item.account+': '+(item.recorded?'Posted':item.confirmed?'Published; recording needs review':'Needs review')+(item.error?' — '+item.error:'');
+    p.textContent=item.account+': '+(item.recorded?'Posted':item.confirmed?'Published; recording needs review':'Needs review')+(item.error?' — '+item.error:'')+
+      (item.windowMode==='unfocused_window'?' | Window focused during upload: '+(item.windowFocusedDuringUpload?'yes':'no'):'');
     if(/^https:\/\/(?:www\.)?(?:youtube\.com\/(?:shorts\/|watch\?v=)|youtu\.be\/)[\w-]+$/.test(item.url||'')) {
       const a=document.createElement('a');a.href=item.url;a.target='_blank';a.rel='noopener';a.textContent=' Open video or draft';p.append(a);
     }

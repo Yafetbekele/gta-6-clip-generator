@@ -3,12 +3,13 @@ const fs=require('node:fs');
 const path=require('node:path');
 const vm=require('node:vm');
 const source=fs.readFileSync(path.join(__dirname,'../chrome-extension-uploader/worker.js'),'utf8');
-async function scenario({background, failAt, lostReceipt, createFailure}={}) {
+async function scenario({background, failAt, lostReceipt, createFailure,focused=false}={}) {
   const local={enabled:true,recentUploads:[],backgroundUploads:background};
   if(background===undefined)delete local.backgroundUploads;
   const calls=[],events=[],noop={addListener(){}};
   const chrome={
     tabs:{async create(options){calls.push(['create',options]);if(createFailure)throw Error('No window');return{id:77};},async remove(id){calls.push(['remove',id]);}},
+    windows:{onFocusChanged:{addListener(){},removeListener(){}},async create(options){calls.push(['window',options]);if(createFailure)throw Error('No window');return{id:88,focused,tabs:[{id:77,active:true}]};},async get(){return{id:88,focused};}},
     debugger:{async attach(){},async detach(target){calls.push(['detach',target]);},async sendCommand(target,method){if(method==='DOM.getDocument')return{root:{nodeId:1}};if(method==='DOM.querySelector')return{nodeId:2};return{};}},
     storage:{local:{async get(){return{...local};},async set(update){Object.assign(local,update);},async remove(keys){for(const key of keys)delete local[key];}}},
     runtime:{onInstalled:noop,onStartup:noop,onMessage:noop},alarms:{onAlarm:noop}
@@ -31,14 +32,20 @@ async function scenario({background, failAt, lostReceipt, createFailure}={}) {
 }
 (async()=>{
   let r=await scenario();
-  assert.equal(r.calls[0][1].active,false);
+  assert.equal(r.calls[0][0],'window');assert.equal(r.calls[0][1].focused,false);assert.equal(r.calls[0][1].state,'normal');
   assert.deepEqual(r.calls.filter(c=>c[0]==='remove'),[['remove',77]]);
   assert(r.local.recentUploads[0].confirmed&&r.local.recentUploads[0].recorded);
+  assert.equal(r.local.recentUploads[0].windowMode,'unfocused_window');
+  assert.equal(r.local.recentUploads[0].windowFocusedDuringUpload,false);
   assert(!r.local.activeJob&&!r.local.activeTab);
-  console.log('PASS background is default; confirmed post is recorded and only its owned tab closes');
+  console.log('PASS unfocused normal window is default; confirmed post records focus status and closes only its owned tab');
 
   r=await scenario({background:false});assert.equal(r.calls[0][1].active,true);
   console.log('PASS visible mode remains available');
+
+  r=await scenario({focused:true});
+  assert.equal(r.local.recentUploads[0].windowFocusedDuringUpload,true);
+  console.log('PASS unexpected window focus is recorded rather than claiming a quiet upload');
 
   r=await scenario({failAt:'fill'});
   assert(r.events.some(e=>e.event==='failed'));

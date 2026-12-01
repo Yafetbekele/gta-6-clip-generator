@@ -44,17 +44,20 @@ existing browser ledger.
 
 ## Background tabs
 
-**Upload in background tabs** is enabled by default. The uploader creates its
-own inactive tab without selecting it or focusing a window. Chrome and the
-computer must remain running; this is not a browserless service. Chrome's
-debugging banner remains visible. This mode has code-level coverage but still
-needs a live upload test. YouTube may delay work in inactive tabs; turn the
-option off to use visible tabs on a later attempt if this occurs. Changing the
-option applies to the next upload, not an attempt already in progress.
+**Use an unfocused upload window** is enabled by default in version 0.1.13.
+The uploader creates a normal window with `focused:false` and a selected tab.
+Keep it unminimized behind your work windows. The no-file comparison reached
+the upload dialog without taking focus on November 30, 2026; a full upload still
+needs verification. Inactive tabs and minimized windows failed that comparison.
+Chrome and the computer must remain running; this is not a browserless service.
+Chrome's debugging banner remains visible. Turn the option off to use visible
+tabs on a later attempt if needed. Changing it applies to the next upload.
 
 The last 30 attempt results are kept locally before tab cleanup, including the
 public confirmation status, queue receipt status, errors and available links.
 Closing a failed tab never clears its held ledger record or retries the clip.
+Results also record whether the unfocused upload window received focus during
+the attempt, so a confirmed post alone is not treated as proof of quiet operation.
 
 ## Multiple accounts
 

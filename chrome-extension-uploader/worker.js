@@ -242,10 +242,20 @@ async function selectChannel(tabId, job) {
 async function upload(job) {
   const {backgroundUploads = true} = await chrome.storage.local.get('backgroundUploads');
   let tab, attached = false, confirmed = false, posted = false, heartbeat, url = '', failure = '';
+  let ownedWindow,windowFocusedDuringUpload=false;
+  const focusEvents=[];
+  const onWindowFocus=id=>focusEvents.push(id);
+  if(backgroundUploads)chrome.windows.onFocusChanged.addListener(onWindowFocus);
   try {
-    tab = await chrome.tabs.create({url: 'https://studio.youtube.com/channel/' + job.channel_id, active:!backgroundUploads});
+    if(backgroundUploads) {
+      ownedWindow=await chrome.windows.create({url:'https://studio.youtube.com/channel/'+job.channel_id,type:'normal',state:'normal',focused:false});
+      tab=ownedWindow?.tabs?.[0];
+      if(!tab?.id)throw new Error('Upload window did not return its owned tab');
+    } else {
+      tab = await chrome.tabs.create({url: 'https://studio.youtube.com/channel/' + job.channel_id, active:true});
+    }
     await chrome.storage.local.set({activeJob: job.id, activeTab: tab.id});
-    await note('Preparing upload on ' + job.account + (backgroundUploads ? ' in a background tab' : ''));
+    await note('Preparing upload on ' + job.account + (backgroundUploads ? ' in an unfocused window' : ''));
     // Active debugger sessions keep the service worker alive through long uploads.
     await chrome.debugger.attach({tabId:tab.id}, '1.3'); attached = true;
     heartbeat = setInterval(() => api('/event', {job_id:job.id,event:'heartbeat'}).catch(() => {}), 20000);
@@ -288,13 +298,21 @@ async function upload(job) {
     await note(job.account + ': ' + error.message);
   } finally {
     clearInterval(heartbeat);
+    if(backgroundUploads) {
+      if(ownedWindow) {
+        const last=await chrome.windows.get(ownedWindow.id).catch(()=>null);
+        windowFocusedDuringUpload=!!ownedWindow.focused||!!last?.focused||focusEvents.includes(ownedWindow.id);
+      }
+      chrome.windows.onFocusChanged.removeListener(onWindowFocus);
+    }
     // Preserve the result before closing our tab, including uncertain drafts.
     // This never clears the ledger hold or causes a failed clip to be retried.
     try {
       const {recentUploads = []} = await chrome.storage.local.get('recentUploads');
       await chrome.storage.local.set({recentUploads:[{
         jobId:job.id, account:job.account, channelId:job.channel_id,
-        tabId:tab?.id, url, confirmed, recorded:posted, error:failure, finished:Date.now()
+        tabId:tab?.id, windowId:ownedWindow?.id,windowMode:backgroundUploads?'unfocused_window':'visible_tab',
+        windowFocusedDuringUpload,url,confirmed,recorded:posted,error:failure,finished:Date.now()
       },...recentUploads].slice(0,30)});
     } finally {
       if (attached) await chrome.debugger.detach({tabId:tab.id}).catch(()=>{});
