@@ -3,7 +3,7 @@ const fs=require('node:fs');
 const path=require('node:path');
 const vm=require('node:vm');
 const source=fs.readFileSync(path.join(__dirname,'../chrome-extension-uploader/worker.js'),'utf8');
-async function scenario({background, failAt, lostReceipt, createFailure,focused=false}={}) {
+async function scenario({background, failAt, lostReceipt, createFailure,focused=false,channel_label='Test channel',channel_handle}={}) {
   const local={enabled:true,recentUploads:[],backgroundUploads:background};
   if(background===undefined)delete local.backgroundUploads;
   const calls=[],events=[],noop={addListener(){}};
@@ -27,12 +27,13 @@ async function scenario({background, failAt, lostReceipt, createFailure,focused=
     api=async(path,data)=>{events.push(data);if(lostReceipt&&data.event==='posted')throw Error('Receipt lost');return{ok:true};};
     globalThis.run=upload;
   `,context);
-  await context.run({id:'job',account:'test',channel_id:'UC'+'a'.repeat(22),file:'clip.mp4',title:'Title',description:'Credit'});
+  await context.run({id:'job',account:'test',channel_id:'UC'+'a'.repeat(22),file:'clip.mp4',title:'Title',description:'Credit',channel_label,channel_handle});
   return{local,calls,events};
 }
 (async()=>{
   let r=await scenario();
   assert.equal(r.calls[0][0],'window');assert.equal(r.calls[0][1].focused,false);assert.equal(r.calls[0][1].state,'normal');
+  assert.equal(r.calls[0][1].url,'https://www.youtube.com/account');
   assert.deepEqual(r.calls.filter(c=>c[0]==='remove'),[['remove',77]]);
   assert(r.local.recentUploads[0].confirmed&&r.local.recentUploads[0].recorded);
   assert.equal(r.local.recentUploads[0].windowMode,'unfocused_window');
@@ -42,6 +43,12 @@ async function scenario({background, failAt, lostReceipt, createFailure,focused=
 
   r=await scenario({background:false});assert.equal(r.calls[0][1].active,true);
   console.log('PASS visible mode remains available');
+
+  r=await scenario({channel_label:'',channel_handle:'@test'});
+  assert(r.calls[0][1].url.startsWith('https://www.youtube.com/channel_switcher?next='));
+  r=await scenario({channel_label:'',channel_handle:''});
+  assert.equal(r.calls[0][1].url,'https://studio.youtube.com/channel/UC'+'a'.repeat(22));
+  console.log('PASS initial destination matches the configured account-selection method');
 
   r=await scenario({focused:true});
   assert.equal(r.local.recentUploads[0].windowFocusedDuringUpload,true);

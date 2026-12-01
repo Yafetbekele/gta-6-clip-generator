@@ -1,6 +1,7 @@
 // Only this extension's newly created Studio tab is controlled. Existing tabs
 // and sign-ins are never closed, copied, reset or modified by the uploader.
 const BASE = 'http://127.0.0.1:18761';
+const ACCOUNT_PAGE = 'https://www.youtube.com/account';
 let running = false;
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -205,11 +206,18 @@ async function youtubeIdentity(tabId,expected) {
   return !!r?.result;
 }
 
-async function selectChannel(tabId, job) {
+function initialUploadUrl(job) {
+  if(job.channel_label)return ACCOUNT_PAGE;
+  const studio='https://studio.youtube.com/channel/'+job.channel_id;
+  if(job.channel_handle)return 'https://www.youtube.com/channel_switcher?next='+encodeURIComponent(studio);
+  return studio;
+}
+
+async function selectChannel(tabId, job, initialUrl='') {
   if (job.channel_label) {
     // The full account menu includes channels under other signed-in Google
     // accounts; /channel_switcher alone lists only the current Google account.
-    await chrome.tabs.update(tabId,{url:'https://www.youtube.com/account'});
+    if(initialUrl!==ACCOUNT_PAGE)await chrome.tabs.update(tabId,{url:ACCOUNT_PAGE});
     await until(async()=>{
       return await clickFrom(tabId,()=>{
         const avatar=document.querySelector('#avatar-btn');
@@ -243,7 +251,8 @@ async function selectChannel(tabId, job) {
   // A saved handle selects a channel in the ordinary picker, but never proves
   // identity: the exact Studio channel ID is still checked after selection.
   if (job.channel_handle) {
-    await chrome.tabs.update(tabId,{url:'https://www.youtube.com/channel_switcher?next='+encodeURIComponent('https://studio.youtube.com/channel/'+job.channel_id)});
+    const picker=initialUploadUrl(job);
+    if(initialUrl!==picker)await chrome.tabs.update(tabId,{url:picker});
     await until(async()=>{
       return await clickFrom(tabId,(handle)=>{
         const cards=[...document.querySelectorAll('ytd-account-item-renderer')].filter(el=>el.getClientRects().length);
@@ -292,6 +301,7 @@ async function confirmPublication(tabId,job,url) {
 
 async function upload(job) {
   const {backgroundUploads = true} = await chrome.storage.local.get('backgroundUploads');
+  const initialUrl=initialUploadUrl(job);
   let tab, attached = false, confirmed = false, posted = false, heartbeat, url = '', failure = '';
   let confirmationMethod='';
   let ownedWindow,windowFocusedDuringUpload=false;
@@ -300,18 +310,18 @@ async function upload(job) {
   if(backgroundUploads)chrome.windows.onFocusChanged.addListener(onWindowFocus);
   try {
     if(backgroundUploads) {
-      ownedWindow=await chrome.windows.create({url:'https://studio.youtube.com/channel/'+job.channel_id,type:'normal',state:'normal',focused:false});
+      ownedWindow=await chrome.windows.create({url:initialUrl,type:'normal',state:'normal',focused:false});
       tab=ownedWindow?.tabs?.[0];
       if(!tab?.id)throw new Error('Upload window did not return its owned tab');
     } else {
-      tab = await chrome.tabs.create({url: 'https://studio.youtube.com/channel/' + job.channel_id, active:true});
+      tab = await chrome.tabs.create({url:initialUrl,active:true});
     }
     await chrome.storage.local.set({activeJob: job.id, activeTab: tab.id});
     await note('Preparing upload on ' + job.account + (backgroundUploads ? ' in an unfocused window' : ''));
     // Active debugger sessions keep the service worker alive through long uploads.
     await chrome.debugger.attach({tabId:tab.id}, '1.3'); attached = true;
     heartbeat = setInterval(() => api('/event', {job_id:job.id,event:'heartbeat'}).catch(() => {}), 20000);
-    await selectChannel(tab.id, job);
+    await selectChannel(tab.id,job,initialUrl);
     // The owned tab opens the dashboard, which has a direct Upload videos
     // button. This avoids the Create menu's account-dependent hydration race.
     await openUploadDialog(tab.id);
@@ -406,10 +416,10 @@ async function runWindowProbe() {
       try {
         await note('Testing '+mode.replaceAll('_',' ')+'; no files will be uploaded');
         if(mode==='inactive_tab') {
-          tab=await chrome.tabs.create({url:'https://www.youtube.com/account',active:false});
+          tab=await chrome.tabs.create({url:ACCOUNT_PAGE,active:false});
           win=await chrome.windows.get(tab.windowId);
         } else {
-          win=await chrome.windows.create({url:'https://www.youtube.com/account',type:'normal',focused:false,
+          win=await chrome.windows.create({url:ACCOUNT_PAGE,type:'normal',focused:false,
             state:mode==='minimized_window'?'minimized':'normal'});
           tab=win?.tabs?.[0];
           if(!tab?.id)throw new Error('Test window did not return its owned tab');
