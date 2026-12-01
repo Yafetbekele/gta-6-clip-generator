@@ -15,6 +15,7 @@ async function scenario({failMenu=false,stealFocus=false,activeJob}={}) {
     windows:{
       onFocusChanged:{addListener(fn){listeners.add(fn);},removeListener(fn){listeners.delete(fn);}},
       async get(id){return wins.get(id);},
+      async update(id,options){calls.push(['windowUpdate',options]);Object.assign(wins.get(id),options);return wins.get(id);},
       async create(options){calls.push(['window',options]);const id=++next,t={id:++next,windowId:id,active:true};tabs.set(t.id,t);const win={id,focused:stealFocus,state:options.state,tabs:[t]};wins.set(id,win);if(stealFocus)for(const fn of listeners)fn(id);return win;}
     },
     debugger:{async attach(){},async detach(){},async sendCommand(...args){calls.push(['cdp',...args]);}},

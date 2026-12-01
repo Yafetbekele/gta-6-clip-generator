@@ -22,6 +22,26 @@ async function note(status) {
   await chrome.storage.local.set({status, updated: Date.now()});
 }
 
+async function executePageScript(options) {
+  // A missing result is different from a legitimate false DOM condition.
+  // Keep permission/injection errors fatal; do not work around denied access.
+  const results=await chrome.scripting.executeScript(options);
+  if(results?.some(r=>r.error||r.exceptionDetails))throw new Error('Chrome reported a page injection error');
+  if(results?.[0]?.result!==undefined)return results;
+  await chrome.storage.local.set({lastScriptDiagnostic:{
+    at:Date.now(),world:options.world||'ISOLATED',
+    resultCount:results?.length||0,resultKeys:Object.keys(results?.[0]||{}),
+    fallback:'debugger page read'
+  }});
+  const read=await chrome.debugger.sendCommand({tabId:options.target.tabId},'Runtime.evaluate',{
+    expression:'('+options.func.toString()+')(...'+JSON.stringify(options.args||[])+')',
+    returnByValue:true,awaitPromise:true,timeout:10000
+  });
+  if(read.exceptionDetails)throw new Error('Page read failed in the owned uploader tab');
+  if(!read.result||!Object.prototype.hasOwnProperty.call(read.result,'value'))throw new Error('Chrome returned no page-read result');
+  return [{result:read.result.value}];
+}
+
 async function trustedClick(tabId, point) {
   if(!point || !Number.isFinite(point.x) || !Number.isFinite(point.y))return false;
   const target={tabId};
@@ -32,14 +52,14 @@ async function trustedClick(tabId, point) {
 }
 
 async function clickFrom(tabId, func, args=[]) {
-  const [r]=await chrome.scripting.executeScript({target:{tabId},func,args});
+  const [r]=await executePageScript({target:{tabId},func,args});
   return await trustedClick(tabId,r?.result);
 }
 
 // Runs in the owned Studio tab. Deliberately supports known labels only and
 // refuses ambiguous controls instead of clicking by screen coordinates.
 async function pageAction(tabId, action, value) {
-  const [result] = await chrome.scripting.executeScript({
+  const [result] = await executePageScript({
     // YouTube's share dialog uses its page-world DOM compatibility layer.
     // Read only the final public confirmation there; credentials never enter it.
     world: action === 'published' ? 'MAIN' : 'ISOLATED',
@@ -107,7 +127,7 @@ async function pageAction(tabId, action, value) {
     await chrome.debugger.sendCommand({tabId},'Input.dispatchKeyEvent',{type:'keyDown',key:'a',code:'KeyA',windowsVirtualKeyCode:65,modifiers:2});
     await chrome.debugger.sendCommand({tabId},'Input.dispatchKeyEvent',{type:'keyUp',key:'a',code:'KeyA',windowsVirtualKeyCode:65,modifiers:2});
     await chrome.debugger.sendCommand({tabId},'Input.insertText',{text:response.edit.text});
-    const [read]=await chrome.scripting.executeScript({target:{tabId},args:[response.edit.label,response.edit.text],func:(label,expected)=>{
+    const [read]=await executePageScript({target:{tabId},args:[response.edit.label,response.edit.text],func:(label,expected)=>{
       const fields=[...document.querySelectorAll('[contenteditable="true"][role="textbox"],input,textarea')].filter(e=>e.getClientRects().length&&e.getAttribute('aria-label')===label);
       return fields.length===1&&(fields[0].isContentEditable?fields[0].textContent:fields[0].value).trim()===expected.trim();
     }});
@@ -135,7 +155,7 @@ async function identity(tabId, expected) {
 }
 
 async function youtubeIdentity(tabId,expected) {
-  const [r]=await chrome.scripting.executeScript({target:{tabId},args:[expected],func:expected=>
+  const [r]=await executePageScript({target:{tabId},args:[expected],func:expected=>
     [...document.querySelectorAll('a')].some(a=>{
       if(!a.getClientRects().length || !(a.getAttribute('aria-label')==='Your channel'||a.closest('#channel-info')))return false;
       try {
@@ -312,14 +332,16 @@ async function runWindowProbe() {
           if(!tab?.id)throw new Error('Test window did not return its owned tab');
         }
         await chrome.debugger.attach({tabId:tab.id},'1.3');attached=true;
+        if(mode==='minimized_window')await chrome.windows.update(win.id,{state:'minimized',focused:false});
         const snapshot=async()=>{
           const current=await chrome.windows.get(win.id);
           const ownTab=await chrome.tabs.get(tab.id);
-          const [dom]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:()=>({visibility:document.visibilityState,documentFocused:document.hasFocus()})});
+          const [dom]=await executePageScript({target:{tabId:tab.id},func:()=>({visibility:document.visibilityState,documentFocused:document.hasFocus()})});
           if(mode!=='inactive_tab'&&(win.focused||current.focused||focusEvents.includes(win.id)))result.focusStolen=true;
           return {windowFocused:current.focused,windowState:current.state,tabActive:ownTab.active,...dom?.result};
         };
         result.initial=await snapshot();
+        if(mode==='minimized_window'&&result.initial.windowState!=='minimized')throw new Error('Chrome did not keep the test window minimized');
         await until(()=>clickFrom(tab.id,()=>{
           const el=document.querySelector('#avatar-btn');
           if(!el?.getClientRects().length)return false;
@@ -332,7 +354,7 @@ async function runWindowProbe() {
           const r=links[0].getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2};
         }),'test Switch account',20);
         await until(async()=>{
-          const [r]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:()=>[...document.querySelectorAll('ytd-account-item-renderer')].some(e=>e.getClientRects().length)});
+          const [r]=await executePageScript({target:{tabId:tab.id},func:()=>[...document.querySelectorAll('ytd-account-item-renderer')].some(e=>e.getClientRects().length)});
           return r?.result;
         },'test channel list',20);
         result.stages.push('channel list');
@@ -348,6 +370,9 @@ async function runWindowProbe() {
         result.final=await snapshot();
         result.passed=!result.focusStolen;
         if(result.focusStolen)result.error='Test window took focus';
+        if(mode==='minimized_window'&&result.final.windowState!=='minimized') {
+          result.passed=false;result.error='Test window was restored during the test';
+        }
       } catch(error) {
         result.error=String(error.message).slice(0,250);
       } finally {
