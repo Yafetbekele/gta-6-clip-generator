@@ -117,6 +117,29 @@ then using the popup's account-specific Resume button.
 - The existing hourly task is preserved. It skips YouTube posting when the new
   transport is active. Its existing metrics/cleanup behavior is unchanged.
 
+## Automated live-test runner
+
+Once the intended extension version is loaded, paired and started, tests can
+be queued and monitored locally without clicking through each attempt:
+
+```powershell
+.venv\Scripts\python.exe -m gta_clips.chrome_test --accounts gta6-2 --resume-preflight
+```
+
+The runner selects only the named accounts, waits up to 15 minutes by default,
+and saves `data/browser-upload/chrome-test-report.json`. It can retry a failure
+once only when no upload-ledger entry exists, proving that the file stage did
+not begin. Any held/uploaded clip stays tracked and is never automatically
+retried. Existing spacing and rolling daily limits remain in force. Timeout
+cancels unstarted test rows, leaves in-flight work alone and keeps test mode
+active; it never enables regular posting. Stopping the runner does not stop an
+upload already running inside Chrome.
+
+This runner does not reload the extension, enable it, change sign-ins or alter
+browser protections. After a code update the person still reloads the extension
+and clicks Start once. The report establishes upload states; window-focus and
+tab-cleanup evidence remain in the extension's Recent upload results.
+
 ## Rollback
 
 Stop posting in the extension and wait for any active upload to finish. Then run
