@@ -58,11 +58,11 @@ async function clickFrom(tabId, func, args=[]) {
 
 // Runs in the owned Studio tab. Deliberately supports known labels only and
 // refuses ambiguous controls instead of clicking by screen coordinates.
-async function pageAction(tabId, action, value) {
+async function pageAction(tabId, action, value, world) {
   const [result] = await executePageScript({
     // YouTube's share dialog uses its page-world DOM compatibility layer.
     // Read only the final public confirmation there; credentials never enter it.
-    world: action === 'published' ? 'MAIN' : 'ISOLATED',
+    world: world || (action === 'published' ? 'MAIN' : 'ISOLATED'),
     target: {tabId}, args: [action, value ?? null],
     func: (action, value) => {
       const visible = el => !!el && !!el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden';
@@ -86,6 +86,20 @@ async function pageAction(tabId, action, value) {
       };
       if (action === 'identity') return identity();
       if (action === 'click') return click(value);
+      if (action === 'openUploadDom') {
+        let found=find(['Upload videos']);
+        found=found.filter(el=>!found.some(other=>other!==el&&el.contains(other)));
+        if(found.length!==1||found[0].disabled||found[0].getAttribute('aria-disabled')==='true')return false;
+        found[0].click();
+        return true;
+      }
+      if (action === 'probeUploadState') return {
+        source:'page-world DOM',readyState:document.readyState,
+        visibility:document.visibilityState,documentFocused:document.hasFocus(),
+        uploadButtons:find(['Upload videos']).length,
+        fileInputs:document.querySelectorAll('input[type="file"]').length,
+        dialogHeadings:[...document.querySelectorAll('[role="dialog"] h1,[role="dialog"] h2')].filter(visible).map(text).slice(0,5)
+      };
       if (action === 'fileReady') return !!document.querySelector('input[type="file"]');
       if (action === 'fill') {
         const editors = [...document.querySelectorAll('[contenteditable="true"][role="textbox"],input,textarea')]
@@ -336,7 +350,7 @@ async function runWindowProbe() {
         const snapshot=async()=>{
           const current=await chrome.windows.get(win.id);
           const ownTab=await chrome.tabs.get(tab.id);
-          const [dom]=await executePageScript({target:{tabId:tab.id},func:()=>({visibility:document.visibilityState,documentFocused:document.hasFocus()})});
+          const [dom]=await executePageScript({target:{tabId:tab.id},world:'MAIN',func:()=>({source:'page-world DOM',visibility:document.visibilityState,documentFocused:document.hasFocus()})});
           if(mode!=='inactive_tab'&&(win.focused||current.focused||focusEvents.includes(win.id)))result.focusStolen=true;
           return {windowFocused:current.focused,windowState:current.state,tabActive:ownTab.active,...dom?.result};
         };
@@ -364,8 +378,23 @@ async function runWindowProbe() {
         const channel=await until(()=>pageAction(tab.id,'identity'),'test Studio channel',25);
         if(!allowed.has(channel))throw new Error('Current channel is outside the configured uploader accounts; test stopped');
         result.channelId=channel;
+        result.studioBefore=await pageAction(tab.id,'probeUploadState',null,'MAIN');
         await until(()=>pageAction(tab.id,'click',['Upload videos']),'test Upload videos button',20);
-        await until(()=>pageAction(tab.id,'fileReady'),'test empty upload dialog',20);
+        result.activation='trusted mouse';
+        try {
+          await until(()=>pageAction(tab.id,'fileReady'),'test empty upload dialog',8);
+        } catch(error) {
+          if(!String(error.message).startsWith('Stopped at test empty upload dialog;'))throw error;
+          // Check the page's own DOM view before trying another activation.
+          if(await pageAction(tab.id,'fileReady',null,'MAIN')) {
+            result.activation='trusted mouse, page-world confirmation';
+          } else {
+            result.activation='page button activation';
+            await until(()=>pageAction(tab.id,'openUploadDom',null,'MAIN'),'test page Upload button',20);
+            await until(()=>pageAction(tab.id,'fileReady',null,'MAIN'),'test page-world empty upload dialog',20);
+          }
+        }
+        result.studioAfter=await pageAction(tab.id,'probeUploadState',null,'MAIN');
         result.stages.push('empty upload dialog');
         result.final=await snapshot();
         result.passed=!result.focusStolen;

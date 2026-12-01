@@ -1,7 +1,7 @@
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const source=fs.readFileSync(path.join(__dirname,'../chrome-extension-uploader/worker.js'),'utf8');
-async function scenario({failMenu=false,stealFocus=false,activeJob}={}) {
+async function scenario({failMenu=false,stealFocus=false,activeJob,fileMode='normal'}={}) {
   const local={enabled:true,activeJob},calls=[],listeners=new Set(),tabs=new Map([[999,{id:999,windowId:1,active:true}]]),wins=new Map([[1,{id:1,focused:true,state:'normal'}]]);
   let next=10;
   const noop={addListener(){}};
@@ -24,12 +24,21 @@ async function scenario({failMenu=false,stealFocus=false,activeJob}={}) {
     runtime:{onInstalled:noop,onStartup:noop,onMessage:noop},alarms:{onAlarm:noop}
   };
   const document={visibilityState:'hidden',hasFocus:()=>false,querySelectorAll:()=>[{getClientRects:()=>[{}]}]};
-  const context=vm.createContext({chrome,document,console,URL,AbortSignal,setTimeout,clearTimeout,setInterval,clearInterval,calls,failMenu});
+  const context=vm.createContext({chrome,document,console,URL,AbortSignal,setTimeout,clearTimeout,setInterval,clearInterval,calls,failMenu,fileMode});
   vm.runInContext(source+`
     api=async(path)=>{calls.push(['api',path]);return{accounts:[{channel_id:'UC'+'a'.repeat(22)}]};};
     clickFrom=async()=>{if(failMenu)throw Error('Menu unavailable');return true;};
-    pageAction=async(tab,action)=>action==='identity'?'UC'+'a'.repeat(22):true;
-    until=async(task,label)=>{const result=await task();if(!result)throw Error(label);return result;};
+    let domActivated=false;
+    pageAction=async(tab,action,value,world)=>{
+      calls.push(['action',action,world]);
+      if(action==='identity')return 'UC'+'a'.repeat(22);
+      if(action==='openUploadDom'){domActivated=true;return true;}
+      if(action==='fileReady'&&fileMode==='permission')throw Error('Permission denied');
+      if(action==='fileReady'&&fileMode==='page-read')return world==='MAIN';
+      if(action==='fileReady'&&fileMode==='dom')return world==='MAIN'&&domActivated;
+      return true;
+    };
+    until=async(task,label)=>{const result=await task();if(!result)throw Error('Stopped at '+label+'; inspect the Studio tab');return result;};
     globalThis.probe=runWindowProbe;
   `,context);
   return {context,local,calls,listeners,tabs};
@@ -54,6 +63,22 @@ async function scenario({failMenu=false,stealFocus=false,activeJob}={}) {
   s=await scenario({stealFocus:true});r=await s.context.probe();
   assert(r.results.filter(r=>r.mode!=='inactive_tab').every(r=>r.focusStolen&&!r.passed));
   console.log('PASS unexpected focus events prevent claiming quiet-window success');
+
+  s=await scenario({fileMode:'page-read'});r=await s.context.probe();
+  assert(r.results.every(r=>r.passed&&r.activation==='trusted mouse, page-world confirmation'));
+  assert(!s.calls.some(c=>c[0]==='action'&&c[1]==='openUploadDom'));
+  console.log('PASS a page-world dialog read prevents clicking an already-open upload dialog again');
+
+  s=await scenario({fileMode:'dom'});r=await s.context.probe();
+  assert(r.results.every(r=>r.passed&&r.activation==='page button activation'));
+  assert(s.calls.some(c=>c[0]==='action'&&c[1]==='openUploadDom'));
+  assert.deepEqual(s.calls.filter(c=>c[0]==='api').map(c=>c[1]),['/status']);
+  console.log('PASS alternate button activation remains a no-file diagnostic');
+
+  s=await scenario({fileMode:'permission'});r=await s.context.probe();
+  assert(r.results.every(r=>!r.passed&&r.error==='Permission denied'));
+  assert(!s.calls.some(c=>c[0]==='action'&&c[1]==='openUploadDom'));
+  console.log('PASS alternative activation is not attempted after a permission error');
 
   s=await scenario({activeJob:'live-upload'});
   await assert.rejects(s.context.probe(),/current upload/);assert.equal(s.calls.length,0);

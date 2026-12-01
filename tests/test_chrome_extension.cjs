@@ -41,6 +41,15 @@ vm.runInContext(source+'\nglobalThis.subject={pageAction,identity,youtubeIdentit
   document.querySelectorAll=queryControls;
   console.log('PASS direct dashboard Upload videos includes accessible icon buttons');
 
+  let activated=0;
+  elements=[element('Upload videos',{click(){activated++;}})];calls.length=0;
+  assert.equal(await context.subject.pageAction(7,'openUploadDom',null,'MAIN'),true);
+  assert.equal(activated,1);assert.equal(scriptWorld,'MAIN');assert.equal(calls.length,0);
+  elements=[element('Upload videos',{click(){activated++;}}),element('Upload videos',{click(){activated++;}})];
+  assert.equal(await context.subject.pageAction(7,'openUploadDom',null,'MAIN'),false);
+  assert.equal(activated,1);
+  console.log('PASS diagnostic page activation opens only one exact Upload videos control without selecting a file');
+
   let box={x:10,y:1560,width:100,height:40},scrolled=false;
   elements=[element('Publish',{getBoundingClientRect:()=>box,scrollIntoView(){scrolled=true;box={...box,y:20};}})];calls.length=0;
   assert.equal(await context.subject.pageAction(7,'click',['Publish']),true);
