@@ -239,6 +239,21 @@ async function selectChannel(tabId, job) {
   await identity(tabId,job.channel_id);
 }
 
+async function openUploadDialog(tabId) {
+  if(await pageAction(tabId,'fileReady',null,'MAIN'))return 'existing upload dialog';
+  await until(()=>pageAction(tabId,'click',['Upload videos']),'Upload videos button',30);
+  try {
+    await until(()=>pageAction(tabId,'fileReady'),'empty upload dialog',8);
+    return 'trusted mouse';
+  } catch(error) {
+    if(!String(error.message).startsWith('Stopped at empty upload dialog;'))throw error;
+    if(await pageAction(tabId,'fileReady',null,'MAIN'))return 'trusted mouse, page-world confirmation';
+    await until(()=>pageAction(tabId,'openUploadDom',null,'MAIN'),'page Upload button',20);
+    await until(()=>pageAction(tabId,'fileReady',null,'MAIN'),'page-world empty upload dialog',20);
+    return 'page button activation';
+  }
+}
+
 async function upload(job) {
   const {backgroundUploads = true} = await chrome.storage.local.get('backgroundUploads');
   let tab, attached = false, confirmed = false, posted = false, heartbeat, url = '', failure = '';
@@ -262,8 +277,7 @@ async function upload(job) {
     await selectChannel(tab.id, job);
     // The owned tab opens the dashboard, which has a direct Upload videos
     // button. This avoids the Create menu's account-dependent hydration race.
-    await until(() => pageAction(tab.id,'click',['Upload videos']), 'Upload videos');
-    await until(() => pageAction(tab.id,'fileReady'), 'file picker');
+    await openUploadDialog(tab.id);
     await identity(tab.id, job.channel_id);
     await api('/event',{job_id:job.id,event:'start',channel_id:job.channel_id});
     const doc = await chrome.debugger.sendCommand({tabId:tab.id},'DOM.getDocument',{depth:0});
@@ -397,21 +411,7 @@ async function runWindowProbe() {
         if(!allowed.has(channel))throw new Error('Current channel is outside the configured uploader accounts; test stopped');
         result.channelId=channel;
         result.studioBefore=await pageAction(tab.id,'probeUploadState',null,'MAIN');
-        await until(()=>pageAction(tab.id,'click',['Upload videos']),'test Upload videos button',20);
-        result.activation='trusted mouse';
-        try {
-          await until(()=>pageAction(tab.id,'fileReady'),'test empty upload dialog',8);
-        } catch(error) {
-          if(!String(error.message).startsWith('Stopped at test empty upload dialog;'))throw error;
-          // Check the page's own DOM view before trying another activation.
-          if(await pageAction(tab.id,'fileReady',null,'MAIN')) {
-            result.activation='trusted mouse, page-world confirmation';
-          } else {
-            result.activation='page button activation';
-            await until(()=>pageAction(tab.id,'openUploadDom',null,'MAIN'),'test page Upload button',20);
-            await until(()=>pageAction(tab.id,'fileReady',null,'MAIN'),'test page-world empty upload dialog',20);
-          }
-        }
+        result.activation=await openUploadDialog(tab.id);
         result.studioAfter=await pageAction(tab.id,'probeUploadState',null,'MAIN');
         result.stages.push('empty upload dialog');
         result.final=await snapshot();

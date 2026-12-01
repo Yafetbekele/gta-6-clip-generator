@@ -28,14 +28,16 @@ async function scenario({failMenu=false,stealFocus=false,activeJob,fileMode='nor
   vm.runInContext(source+`
     api=async(path)=>{calls.push(['api',path]);return{accounts:[{channel_id:'UC'+'a'.repeat(22)}]};};
     clickFrom=async()=>{if(failMenu)throw Error('Menu unavailable');return true;};
-    const domActivated=new Set();
+    const domActivated=new Set(),mouseActivated=new Set();
     pageAction=async(tab,action,value,world)=>{
       calls.push(['action',action,world]);
       if(action==='identity')return 'UC'+'a'.repeat(22);
+      if(action==='click'){mouseActivated.add(tab);return true;}
       if(action==='openUploadDom'){domActivated.add(tab);return true;}
       if(action==='fileReady'&&fileMode==='permission')throw Error('Permission denied');
-      if(action==='fileReady'&&fileMode==='page-read')return world==='MAIN';
+      if(action==='fileReady'&&fileMode==='page-read')return world==='MAIN'&&mouseActivated.has(tab);
       if(action==='fileReady'&&fileMode==='dom')return world==='MAIN'&&domActivated.has(tab);
+      if(action==='fileReady')return mouseActivated.has(tab);
       return true;
     };
     until=async(task,label)=>{const result=await task();if(!result)throw Error('Stopped at '+label+'; inspect the Studio tab');return result;};
