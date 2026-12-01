@@ -15,8 +15,43 @@ async function api(path, data) {
     signal: AbortSignal.timeout(30000), cache: 'no-store'
   });
   const result = await response.json();
-  if (!response.ok) throw new Error(result.error || 'Local queue unavailable');
+  if (!response.ok) {
+    const error=new Error(result.error || 'Local queue unavailable');
+    error.permanent=response.status>=400&&response.status<500;
+    throw error;
+  }
   return result;
+}
+
+// Persist terminal events before releasing Chrome's debugger keepalive. Sending
+// an event again records the same attempt; it never sends a file or clicks Publish.
+async function queueResult(event) {
+  const {pendingResults=[]}=await chrome.storage.local.get('pendingResults');
+  await chrome.storage.local.set({pendingResults:[...pendingResults.filter(e=>e.job_id!==event.job_id),event]});
+}
+
+async function flushResults(attempts=1) {
+  const {pendingResults=[]}=await chrome.storage.local.get('pendingResults');
+  for(const event of pendingResults) {
+    for(let attempt=0;;attempt++) {
+      try {await api('/event',event);break;}
+      catch(error) {if(error.permanent||attempt+1>=attempts)throw error;await pause(1000*(attempt+1));}
+    }
+    const current=await chrome.storage.local.get(['pendingResults','recentUploads']);
+    await chrome.storage.local.set({
+      pendingResults:(current.pendingResults||[]).filter(e=>e.job_id!==event.job_id),
+      recentUploads:(current.recentUploads||[]).map(r=>r.jobId===event.job_id&&event.event==='receipt'?{...r,recorded:true,error:''}:r)
+    });
+  }
+}
+
+async function recoverFinishedJob(jobId) {
+  const result=await api('/job-status',{job_id:jobId});
+  if(!result.terminal)return false;
+  // The backend keeps the clip/account hold. Only the worker's obsolete busy
+  // flag is removed; unrelated accounts can continue without retrying this clip.
+  await chrome.storage.local.remove(['activeJob','activeTab']);
+  return true;
 }
 
 async function note(status) {
@@ -119,6 +154,17 @@ async function pageAction(tabId, action, value, world) {
       if (action === 'publicSelected') {
         return controls().some(el => (text(el) === 'Public' || el.getAttribute('aria-label') === 'Public') &&
           (el.getAttribute('aria-checked') === 'true' || el.hasAttribute('checked')));
+      }
+      if (action === 'audienceSelected') {
+        return controls().some(el=>(text(el)==="No, it's not made for kids"||el.getAttribute('aria-label')==="No, it's not made for kids")&&
+          (el.getAttribute('aria-checked')==='true'||el.hasAttribute('checked')));
+      }
+      if (action === 'detailsMatch') {
+        return Object.entries(value).every(([label,expected])=>{
+          const fields=[...document.querySelectorAll('[contenteditable="true"][role="textbox"],input,textarea')]
+            .filter(el=>visible(el)&&el.getAttribute('aria-label')===label);
+          return fields.length===1&&(fields[0].isContentEditable?fields[0].textContent:fields[0].value).trim()===expected.trim();
+        });
       }
       if (action === 'videoLink') return document.querySelector('a#video-link')?.href || '';
       if (action === 'contentPublished') {
@@ -333,7 +379,15 @@ async function upload(job) {
     await chrome.debugger.sendCommand({tabId:tab.id},'DOM.setFileInputFiles',{nodeId:node.nodeId,files:[job.file]});
     await until(() => pageAction(tab.id,'fill',{label:'Add a title that describes your video (type @ to mention a channel)',text:job.title}),'title',120);
     await until(() => pageAction(tab.id,'fill',{label:'Tell viewers about your video (type @ to mention a channel)',text:job.description}),'description');
-    await until(() => pageAction(tab.id,'click',["No, it's not made for kids"]),'audience');
+    await until(async()=>{
+      if(await pageAction(tab.id,'audienceSelected'))return true;
+      await pageAction(tab.id,'click',["No, it's not made for kids"]);
+      return await pageAction(tab.id,'audienceSelected');
+    },'saved audience choice');
+    await until(()=>pageAction(tab.id,'detailsMatch',{
+      'Add a title that describes your video (type @ to mention a channel)':job.title,
+      'Tell viewers about your video (type @ to mention a channel)':job.description
+    }),'saved title and description');
     await until(() => pageAction(tab.id,'click',['Checks','Initial check']),'checks tab');
     await until(() => pageAction(tab.id,'checks'),'YouTube checks',600);
     await until(() => pageAction(tab.id,'click',['Visibility']),'visibility tab');
@@ -348,14 +402,18 @@ async function upload(job) {
     await note('Waiting for YouTube to confirm publication on ' + job.account);
     confirmationMethod=await confirmPublication(tab.id,job,url);
     confirmed = true;
-    await api('/event',{job_id:job.id,event:'posted',channel_id:job.channel_id,url});
+    await queueResult({job_id:job.id,event:'receipt',channel_id:job.channel_id,url});
+    await flushResults(3);
     posted = true;
     await note('Posted on ' + job.account + ': ' + url);
   } catch (error) {
     failure = String(error.message).slice(0,250);
     if (tab && !url) url = await pageAction(tab.id,'videoLink').catch(() => '') || '';
     if (!/^https:\/\/(?:www\.)?(?:youtube\.com\/(?:shorts\/|watch\?v=)|youtu\.be\/)[\w-]+$/.test(url)) url = '';
-    await api('/event',{job_id:job.id,event:'failed',detail:(failure + (url ? ' Draft: ' + url : '')).slice(0,300)}).catch(() => {});
+    if(!confirmed) {
+      await queueResult({job_id:job.id,event:'failed',detail:(failure+(url?' Draft: '+url:'')).slice(0,300)});
+      await flushResults(3).catch(()=>{});
+    }
     await note(job.account + ': ' + error.message);
   } finally {
     clearInterval(heartbeat);
@@ -376,9 +434,11 @@ async function upload(job) {
         windowFocusedDuringUpload,url,confirmed,confirmationMethod,recorded:posted,error:failure,finished:Date.now()
       },...recentUploads].slice(0,30)});
     } finally {
-      if (attached) await chrome.debugger.detach({tabId:tab.id}).catch(()=>{});
-      if (tab) await chrome.tabs.remove(tab.id).catch(()=>{});
+      // Closing/detaching releases MV3's keepalive and may terminate the worker.
+      // Persist terminal state first, so the next alarm cannot inherit a busy flag.
       await chrome.storage.local.remove(['activeJob','activeTab']);
+      if (tab) await chrome.tabs.remove(tab.id).catch(()=>{});
+      if (attached) await chrome.debugger.detach({tabId:tab.id}).catch(()=>{});
     }
   }
 }
@@ -387,9 +447,12 @@ async function tick() {
   if (running) return;
   const {enabled, activeJob} = await chrome.storage.local.get(['enabled','activeJob']);
   if (!enabled) return;
-  if (activeJob) { await note('Interrupted upload: inspect its tab before resuming'); return; }
   running = true;
   try {
+    await flushResults(3);
+    if(activeJob&&!await recoverFinishedJob(activeJob)) {
+      await note('Interrupted upload: inspect its tab before resuming');return;
+    }
     const {job,reason} = await api('/next',{});
     if (job) await upload(job);
     else await note(reason);

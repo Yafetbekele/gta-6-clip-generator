@@ -149,9 +149,28 @@ class Queue:
                 return {"job":None,"reason":"One-per-account test finished; inspect the test results before enabling regular posting"}
         return {"job": None, "reason": "Waiting for clips, posting interval, login attention or daily quota"}
 
+    def job_status(self, data, now=None):
+        now = time.time() if now is None else now
+        with self.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row = db.execute('SELECT * FROM chrome_jobs WHERE id=?', (data.get('job_id'),)).fetchone()
+            if not row:
+                raise ValueError('Unknown job; inspect Studio')
+            state = row['state']
+            if state in ('reserved', 'uploading') and row['expires'] <= now:
+                state = 'expired' if state == 'uploading' else 'delivery_expired'
+                db.execute('UPDATE chrome_jobs SET state=? WHERE id=?', (state, row['id']))
+            if state == 'expired':
+                db.execute('INSERT OR IGNORE INTO chrome_attention VALUES(?,?,?)',
+                           (row['account'], 'Interrupted upload expired; inspect Studio before resuming this account', now))
+            return {'state': state, 'terminal': state not in ('reserved', 'uploading')}
+
     def event(self, data, now=None):
         now = time.time() if now is None else now
         action = data.get("event")
+        receipt = action == 'receipt'
+        if receipt:
+            action = 'posted'
         if action not in ("start", "heartbeat", "posted", "failed"):
             raise ValueError("Unknown event")
         with self.db() as db:
@@ -159,13 +178,26 @@ class Queue:
             row = db.execute("SELECT * FROM chrome_jobs WHERE id=?", (data.get("job_id"),)).fetchone()
             if not row:
                 raise ValueError("Unknown job")
-            if row["state"] == "posted" and action == "posted":
-                return {"ok": True}  # Idempotent confirmation after a lost response.
-            if row["state"] not in ("reserved", "uploading") or row["expires"] <= now:
-                raise ValueError("Job expired or finished; inspect Studio")
             job = json.loads(row["payload"])
             if action in ("start", "posted") and data.get("channel_id") != job["channel_id"]:
                 raise ValueError("Channel identity does not match the reserved job")
+            if action == 'posted' and not re.fullmatch(r"https://(?:www\.)?(?:youtube\.com/(?:shorts/|watch\?v=)|youtu\.be/)[\w-]+", data.get('url', '')):
+                raise ValueError('Missing confirmed publication URL')
+            if row['state'] == 'posted' and action == 'posted':
+                saved = db.execute("SELECT url FROM posts WHERE platform='youtube' AND account=? AND clip_id=?", (row['account'], row['clip_id'])).fetchone()
+                if not saved or saved['url'] != data['url']:
+                    raise ValueError('Publication URL differs from the saved result')
+                return {'ok': True}
+            if row['state'] in ('held', 'posted') and action == 'failed':
+                return {'ok': True}  # Lost failure response must not stop other accounts.
+            late_failure = action == 'failed' and row['state'] in ('expired', 'delivery_expired', 'uploading', 'reserved')
+            late_receipt = receipt and row['state'] in ('uploading', 'expired')
+            if late_receipt:
+                saved = db.execute("SELECT state,digest FROM posts WHERE platform='youtube' AND account=? AND clip_id=?", (row['account'], row['clip_id'])).fetchone()
+                if not saved or saved['state'] != 'held' or saved['digest'] != row['digest']:
+                    raise ValueError('No matching started upload for publication receipt')
+            if not (late_receipt or late_failure) and (row['state'] not in ('reserved', 'uploading') or row['expires'] <= now):
+                raise ValueError('Job expired or finished; inspect Studio')
             if action == "start":
                 if row["state"] != "reserved":
                     raise ValueError("Upload was already started")
@@ -186,7 +218,7 @@ class Queue:
                 db.execute("UPDATE chrome_jobs SET state='uploading' WHERE id=?", (row["id"],))
                 db.execute("INSERT OR REPLACE INTO login_checks VALUES(?,?,?,?,?)", ("youtube", row["account"], job["channel_id"].lower(), 1, now))
             elif action == "posted":
-                if row["state"] != "uploading" or not re.fullmatch(r"https://(?:www\.)?(?:youtube\.com/(?:shorts/|watch\?v=)|youtu\.be/)[\w-]+", data.get("url", "")):
+                if row["state"] != "uploading" and not late_receipt:
                     raise ValueError("Missing confirmed publication URL")
                 db.execute("UPDATE posts SET state='posted',finished=?,url=?,detail='Confirmed by normal Chrome extension' WHERE platform='youtube' AND account=? AND clip_id=?", (now, data["url"], row["account"], row["clip_id"]))
                 db.execute("UPDATE chrome_jobs SET state='posted' WHERE id=?", (row["id"],))
@@ -194,7 +226,7 @@ class Queue:
                 detail = str(data.get("detail", "Inspect upload tab"))[:300]
                 db.execute("UPDATE chrome_jobs SET state='held',detail=? WHERE id=?", (detail, row["id"]))
                 db.execute("INSERT OR REPLACE INTO chrome_attention VALUES(?,?,?)", (row["account"], detail, now))
-                if row["state"] == "uploading":
+                if row["state"] in ('uploading', 'expired'):
                     db.execute("UPDATE posts SET finished=?,detail=? WHERE platform='youtube' AND account=? AND clip_id=?", (now, detail, row["account"], row["clip_id"]))
             db.execute("UPDATE chrome_jobs SET expires=? WHERE id=?", (now + LEASE_SECONDS, row["id"]))
             if action != 'heartbeat':
@@ -302,6 +334,8 @@ def handler_for(queue, token, port):
                     result = queue.next()
                 elif self.path == "/event":
                     result = queue.event(data)
+                elif self.path == '/job-status':
+                    result = queue.job_status(data)
                 elif self.path == "/bind":
                     result = queue.bind(data)
                 elif self.path == "/resume" and isinstance(data.get("account"), str):

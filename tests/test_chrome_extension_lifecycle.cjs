@@ -8,7 +8,7 @@ async function scenario({background, failAt, lostReceipt, createFailure,focused=
   if(background===undefined)delete local.backgroundUploads;
   const calls=[],events=[],noop={addListener(){}};
   const chrome={
-    tabs:{async create(options){calls.push(['create',options]);if(createFailure)throw Error('No window');return{id:77};},async remove(id){calls.push(['remove',id]);}},
+    tabs:{async create(options){calls.push(['create',options]);if(createFailure)throw Error('No window');return{id:77};},async remove(id){assert(!local.activeJob,'Busy flag must be cleared before closing the last debugger tab');calls.push(['remove',id]);}},
     windows:{onFocusChanged:{addListener(){},removeListener(){}},async create(options){calls.push(['window',options]);if(createFailure)throw Error('No window');return{id:88,focused,tabs:[{id:77,active:true}]};},async get(){return{id:88,focused};}},
     debugger:{async attach(){},async detach(target){calls.push(['detach',target]);},async sendCommand(target,method){if(method==='DOM.getDocument')return{root:{nodeId:1}};if(method==='DOM.querySelector')return{nodeId:2};return{};}},
     storage:{local:{async get(){return{...local};},async set(update){Object.assign(local,update);},async remove(keys){for(const key of keys)delete local[key];}}},
@@ -24,7 +24,7 @@ async function scenario({background, failAt, lostReceipt, createFailure,focused=
       if(action==='videoLink')return 'https://youtube.com/shorts/example123';
       return true;
     };
-    api=async(path,data)=>{events.push(data);if(lostReceipt&&data.event==='posted')throw Error('Receipt lost');return{ok:true};};
+    api=async(path,data)=>{events.push(data);if(lostReceipt&&data.event==='receipt')throw Error('Receipt lost');return{ok:true};};
     globalThis.run=upload;
   `,context);
   await context.run({id:'job',account:'test',channel_id:'UC'+'a'.repeat(22),file:'clip.mp4',title:'Title',description:'Credit',channel_label,channel_handle});
@@ -56,7 +56,7 @@ async function scenario({background, failAt, lostReceipt, createFailure,focused=
 
   r=await scenario({failAt:'fill'});
   assert(r.events.some(e=>e.event==='failed'));
-  assert(!r.events.some(e=>e.event==='posted'));
+  assert(!r.events.some(e=>e.event==='receipt'));
   assert.equal(r.local.recentUploads[0].url,'https://youtube.com/shorts/example123');
   assert.equal(r.local.recentUploads[0].confirmed,false);
   assert.deepEqual(r.calls.filter(c=>c[0]==='remove'),[['remove',77]]);
@@ -65,9 +65,11 @@ async function scenario({background, failAt, lostReceipt, createFailure,focused=
   r=await scenario({lostReceipt:true});
   assert.equal(r.local.recentUploads[0].confirmed,true);
   assert.equal(r.local.recentUploads[0].recorded,false);
-  assert(r.events.some(e=>e.event==='failed'));
+  assert(!r.events.some(e=>e.event==='failed'));
+  assert.equal(r.events.filter(e=>e.event==='receipt').length,3);
+  assert.equal(r.local.pendingResults[0].event,'receipt');
   assert.deepEqual(r.calls.filter(c=>c[0]==='remove'),[['remove',77]]);
-  console.log('PASS lost queue receipt retains publication evidence for review');
+  console.log('PASS confirmed publication receipt is durably queued and retried without reporting a false upload failure');
 
   r=await scenario({createFailure:true});
   assert(r.events.some(e=>e.event==='failed'));

@@ -61,6 +61,12 @@ vm.runInContext(source+'\nglobalThis.subject={pageAction,identity,youtubeIdentit
   assert.equal(calls.length,0);
   console.log('PASS ambiguous publication controls do not click');
 
+  elements=[element("No, it's not made for kids")];
+  assert.equal(await context.subject.pageAction(7,'audienceSelected'),false);
+  elements=[element("No, it's not made for kids",{hasAttribute:name=>name==='checked'})];
+  assert.equal(await context.subject.pageAction(7,'audienceSelected'),true);
+  console.log('PASS audience selection requires checked state, not merely a successful click');
+
   elements=[element('Title',{isContentEditable:true,textContent:'old'})];calls.length=0;
   assert.equal(await context.subject.pageAction(7,'fill',{label:'Title',text:'New title'}),true);
   assert.deepEqual(calls.map(x=>x.method),['Input.dispatchMouseEvent','Input.dispatchMouseEvent','Input.dispatchMouseEvent','Input.dispatchKeyEvent','Input.dispatchKeyEvent','Input.insertText']);

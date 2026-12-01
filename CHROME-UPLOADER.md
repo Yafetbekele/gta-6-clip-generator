@@ -149,6 +149,25 @@ Studio for an existing post first.
 
 ## Validation status
 
+Version 0.1.17 addresses the stalled IRL-English attempt observed on December 1:
+
+- Verify the audience radio is checked and both metadata fields still match
+  before navigating to Checks. A dispatched click alone is insufficient.
+- Save terminal results and clear local busy state before closing the last
+  debugger tab, which releases the service-worker keepalive.
+- Retry durably saved publication receipts rather than submitting a video again.
+  The queue accepts delayed receipts only for the same started upload and exact
+  channel; held jobs cannot be silently changed into successful posts.
+- On restart, consult authenticated `/job-status` before clearing stale local
+  busy flags. Terminal jobs release the worker while account/clip holds remain.
+  Unfinished jobs still require inspection. Unknown jobs never trigger a repost.
+
+Reload the installed extension manually and click Start once to load new worker
+code. No additional browser permissions are requested. The local queue must also
+be restarted after updating the Python handler. Regression tests cover durable
+receipts, cleanup ordering, restart recovery, and checked audience state; a fresh
+live background run is still required after loading this version.
+
 Queue tests cover authentication, website-origin rejection, channel mismatches,
 changed files, pacing, duplicate history, uncertain outcomes and restart leases.
 Full Studio compatibility still requires a live test in the chosen Chrome

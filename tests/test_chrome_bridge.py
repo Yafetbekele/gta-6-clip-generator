@@ -123,6 +123,49 @@ class QueueTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'expired'):
             self.event(job,'posted',now=200000,url='https://youtube.com/shorts/abc123')
 
+    def test_durable_receipt_can_record_expired_upload_without_resending_file(self):
+        job=self.job(); self.event(job,'start')
+        self.assertIsNone(self.job(now=200000))
+        self.event(job,'receipt',now=200001,url='https://youtube.com/shorts/abc123')
+        self.event(job,'receipt',now=200002,url='https://youtube.com/shorts/abc123')
+        with self.queue.db() as db:
+            self.assertEqual(db.execute('SELECT state FROM chrome_jobs').fetchone()[0],'posted')
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM posts').fetchone()[0],1)
+        with self.assertRaises(ValueError):
+            self.event(job,'receipt',url='https://youtube.com/shorts/different')
+        with self.assertRaises(ValueError):
+            self.event(job,'receipt',channel_id='UC'+'b'*22,url='https://youtube.com/shorts/abc123')
+
+    def test_receipt_cannot_override_manual_hold_or_unstarted_upload(self):
+        job=self.job()
+        with self.assertRaises(ValueError): self.event(job,'receipt',url='https://youtube.com/shorts/abc123')
+        self.event(job,'start');self.event(job,'failed',detail='Copyright warning')
+        with self.assertRaises(ValueError): self.event(job,'receipt',url='https://youtube.com/shorts/abc123')
+
+    def test_finished_job_recovery_preserves_holds_and_live_uploads(self):
+        job=self.job();self.event(job,'start')
+        self.assertFalse(self.queue.job_status({'job_id':job['id']},100002)['terminal'])
+        result=self.queue.job_status({'job_id':job['id']},200000)
+        self.assertTrue(result['terminal']);self.assertEqual(result['state'],'expired')
+        self.assertEqual(self.queue.status()['attention'][0]['account'],'first')
+        with self.queue.db() as db:
+            self.assertEqual(db.execute('SELECT state FROM posts').fetchone()[0],'held')
+
+    def test_failure_response_is_idempotent(self):
+        job=self.job();self.event(job,'start')
+        self.event(job,'failed',detail='Audience not saved')
+        self.event(job,'failed',detail='Audience not saved')
+        self.assertTrue(self.queue.job_status({'job_id':job['id']})['terminal'])
+
+    def test_delayed_failure_preserves_account_hold_after_lease_expires(self):
+        job=self.job();self.event(job,'start')
+        self.job(now=200000)
+        self.event(job,'failed',now=200001,detail='Saved failure after connection returned')
+        self.event(job,'failed',now=200002,detail='Saved failure after connection returned')
+        self.assertEqual(self.queue.status()['attention'][0]['account'],'first')
+        with self.queue.db() as db:
+            self.assertEqual(db.execute('SELECT state FROM posts').fetchone()[0],'held')
+
     def test_lost_reservation_response_can_be_reissued_before_any_upload(self):
         self.queue.begin_test()
         first=self.job()
