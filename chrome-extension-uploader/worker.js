@@ -299,19 +299,45 @@ function initialUploadUrl(job) {
   return studio;
 }
 
+// Why the account page had no usable profile button. Records only page state,
+// never page text, query strings or account names.
+async function accountPageDiagnostic(tabId) {
+  try {
+    const tab=await chrome.tabs.get(tabId);
+    const win=await chrome.windows.get(tab.windowId);
+    const [r]=await executePageScript({target:{tabId},func:()=>{
+      const a=document.querySelector('#avatar-btn');
+      return {host:location.hostname,path:location.pathname,visibility:document.visibilityState,
+        focused:document.hasFocus(),ready:document.readyState,avatar:a?(a.getClientRects().length?'shown':'not rendered'):'missing',
+        width:innerWidth,height:innerHeight};
+    }});
+    const d=r?.result||{};
+    return `${d.host}${d.path} ${d.visibility}${d.focused?'+focus':''} ${d.ready} avatar:${d.avatar} `+
+      `${d.width}x${d.height} win:${win.state}${win.focused?'+focus':''} tab:${tab.active?'active':'inactive'}`;
+  } catch(error) {return 'no diagnostic: '+String(error.message).slice(0,40);}
+}
+
 async function selectChannel(tabId, job, initialUrl='') {
   if (job.channel_label) {
     // The full account menu includes channels under other signed-in Google
     // accounts; /channel_switcher alone lists only the current Google account.
     if(initialUrl!==ACCOUNT_PAGE)await chrome.tabs.update(tabId,{url:ACCOUNT_PAGE});
-    await until(async()=>{
+    const openMenu=seconds=>until(async()=>{
       return await clickFrom(tabId,()=>{
         const avatar=document.querySelector('#avatar-btn');
         if(!avatar?.getClientRects().length)return false;
         avatar.scrollIntoView({block:'center',inline:'center',behavior:'instant'});
         const r=avatar.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};
       });
-    },'YouTube account menu');
+    },'YouTube account menu',seconds);
+    try {await openMenu(45);}
+    catch(error) {
+      // Nothing account-specific has happened yet: reload the same page once.
+      const before=await accountPageDiagnostic(tabId);
+      await chrome.tabs.update(tabId,{url:ACCOUNT_PAGE});
+      try {await openMenu(30);}
+      catch {throw new Error('Stopped at YouTube account menu; '+before+' | reloaded: '+await accountPageDiagnostic(tabId));}
+    }
     await until(async()=>{
       return await clickFrom(tabId,()=>{
         const links=[...document.querySelectorAll('a')].filter(el=>el.getClientRects().length&&(el.innerText||'').trim()==='Switch account');
