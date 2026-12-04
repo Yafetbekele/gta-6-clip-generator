@@ -240,8 +240,6 @@ def decide(
             raise ValueError("Only pending clips can be approved or rejected")
         if selected and not path_for(config, clip).is_file():
             raise ValueError("Cannot approve a missing video")
-        if "instagram" in selected and len(f'{clip["title"]}\n\n{clip["description"]}\n\n{clip["hashtags"]}') > 2200:
-            raise ValueError("Shorten the title, description, or hashtags before approving for Instagram")
         db.execute("UPDATE clips SET state=? WHERE id=?", ("approved" if selected else "rejected", clip_id))
         for platform in sorted(selected):
             token = db.execute("SELECT token FROM oauth WHERE platform=?", (platform,)).fetchone()

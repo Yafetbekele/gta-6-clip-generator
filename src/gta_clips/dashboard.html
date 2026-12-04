@@ -156,7 +156,7 @@ form.settings legend { font-weight: 600; padding: 0 6px; }
       <div class="card-head"><h2>Account sets</h2>
         <span class="muted small">Each clip belongs to one set, so nothing is posted twice.</span></div>
       <p class="muted small">Clips are saved in a folder per set inside Twitch Clips\clips. Connect a set's logins with
-        <code>gta-clips auth youtube --account NAME</code> (or tiktok, instagram). Logins: YT YouTube, TT TikTok, IG Instagram.</p>
+        <code>gta-clips auth youtube --account NAME</code>. Logins: YT YouTube.</p>
       <div class="table-wrap"><table id="accounts"></table></div>
     </div>
   </section>
@@ -411,9 +411,9 @@ function renderCharts() {
 // ---------- other tabs ----------
 const LANGUAGES = {en: 'English', es: 'Spanish', pt: 'Portuguese', de: 'German', fr: 'French'};
 function renderAccounts() {
-  const logins = r => el('span', {}, ...['youtube', 'tiktok', 'instagram'].map(p =>
+  const logins = r => el('span', {}, ...['youtube'].map(p =>
     el('span', {class: 'login ' + (r.logins[p] ? 'on' : 'off'), title: p + (r.logins[p] ? ' connected' : ' not connected')},
-      (r.logins[p] ? '✓ ' : '✗ ') + {youtube: 'YT', tiktok: 'TT', instagram: 'IG'}[p])));
+      (r.logins[p] ? '✓ ' : '✗ ') + {youtube: 'YT'}[p])));
   table('accounts', [
     {label: 'Account set', value: r => el('span', {}, el('b', {}, r.title), r.name && r.title !== r.name ? el('span', {class: 'muted small'}, ' ' + r.name) : null)},
     {label: 'Watches', wrap: true, value: r => r.category ? r.category + ' · ' + (LANGUAGES[r.language] || r.language || 'any language') : '—'},

@@ -40,7 +40,7 @@ def _queue_parser(commands):
             subcommand.add_argument("--hashtags")
         if action == "approve":
             subcommand.add_argument("--platform", action="append", required=True, choices=PLATFORMS,
-                                    help="Add an upload destination. TikTok sends a draft to your inbox.")
+                                    help="Add an upload destination.")
             subcommand.add_argument("--youtube-visibility", choices=review.VISIBILITIES)
             subcommand.add_argument("--youtube-made-for-kids", action=argparse.BooleanOptionalAction)
         if action == "export":
@@ -109,7 +109,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     commands.add_parser("viewer-clips", help="Save the day's most-viewed Twitch viewer clips for render-live")
     posted = commands.add_parser("posted", help="Record the link of a clip you posted by hand")
     posted.add_argument("clip_id", help="The Clip ID from the clip's .txt note")
-    posted.add_argument("url", help="The YouTube, TikTok or Instagram link of the post")
+    posted.add_argument("url", help="The YouTube link of the post")
     web = commands.add_parser("review-web", help="Watch clips and save ratings in a local browser")
     web.add_argument("--port", type=int, default=8765)
     web.add_argument("--open", action="store_true", dest="open_browser")
@@ -224,13 +224,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 live_status(config)
             return 0
         if args.command == "ready":
-            from .ready import cleanup, export_due, queue_ready_for_instagram, retitle_explicit, rewrite_notes
+            from .ready import cleanup, export_due, retitle_explicit, rewrite_notes
             with worker_lock(config.paths.data_dir, "ready"):
                 retitle_explicit(config)
                 added = export_due(config)
                 from .on_demand import request_renders
                 request_renders(config)
-                queue_ready_for_instagram(config)
                 rewrite_notes(config)
                 cleanup(config, config.runtime.ready_keep_days)
                 from .storage import trim_clips
@@ -264,9 +263,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 names = ", ".join(account.name for account in config.accounts) or "none configured"
                 parser.exit(2, f"No account set named {args.account} (account sets: {names})\n")
             with worker_lock(config.paths.data_dir, name):
-                chosen = config.account(args.account) if args.account else None
-                handle = getattr(chosen, "instagram", "") if args.platform == "instagram" else ""
-                authorize(config.paths.database, args.platform, args.account, handle or None)
+                authorize(config.paths.database, args.platform, args.account)
         elif args.command == "retry":
             from .scheduler import retry_failed
             retry_failed(config, args.platform, args.clip_id)

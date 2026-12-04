@@ -67,7 +67,7 @@ class TrimTest(unittest.TestCase):
         approved = self._clip("a", 73, state="approved")
         unmeasured = self._clip("b", 80, measured=False)
         with connect(self.config.paths.database) as db:
-            db.execute("INSERT INTO uploads(clip_id, platform, checkpoint) VALUES ('a', 'instagram', '{}')")
+            db.execute("INSERT INTO uploads(clip_id, platform, checkpoint) VALUES ('a', 'youtube', '{}')")
         self.assertEqual(trim_clips(self.config, NOW), (2, 20))
         self.assertFalse(approved.exists() or unmeasured.exists())
         with connect(self.config.paths.database) as db:

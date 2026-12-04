@@ -1,4 +1,4 @@
-"""Account sets: which clips belong to which group of YouTube, TikTok and Instagram accounts."""
+"""Account sets: which clips belong to which YouTube account."""
 
 from pathlib import Path
 import logging

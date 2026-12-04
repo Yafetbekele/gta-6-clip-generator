@@ -3,7 +3,7 @@ import json
 import re
 from pathlib import Path
 from urllib.parse import urlsplit
-from gta_clips.browser_upload import main
+from gta_clips.browser_upload import PLATFORMS, main
 
 
 def parse_identity(platform, value):
@@ -17,10 +17,7 @@ def parse_identity(platform, value):
         if not re.fullmatch(r'UC[A-Za-z0-9_-]{22}', value):
             raise ValueError('Paste the Studio URL ending in /channel/UC… or the exact channel ID.')
         return 'channel_id', value
-    value = value.lstrip('@')
-    if not re.fullmatch(r'[A-Za-z0-9_.]+', value):
-        raise ValueError('Enter the handle, such as @mychannel, without a URL.')
-    return 'handle', value
+    raise ValueError(f'Unsupported platform: {platform}')
 
 
 class MenuQuit(Exception):
@@ -52,14 +49,15 @@ def run_menu_action(settings):
         display_status(settings)
         return
     account = selected
-    platform = choose('Platform', list(config['accounts'][account]))
+    # Entries for platforms that are no longer supported may remain in the file; skip them.
+    platform = choose('Platform', [name for name in config['accounts'][account] if name in PLATFORMS])
     action = choose('Action', ['preview', 'login', 'status', 'publish one', 'verify-login', 'enable hourly posting', 'disable hourly posting', 'set channel URL or handle', 'all accounts status'])
     if action == 'all accounts status':
         from gta_clips.browser_status import display_status
         display_status(settings)
         return
     if action == 'set channel URL or handle':
-        prompt = 'Paste YouTube Studio channel URL or channel ID: ' if platform == 'youtube' else 'Enter account @handle: '
+        prompt = 'Paste YouTube Studio channel URL or channel ID: '
         while True:
             value = input(prompt).strip()
             if value.lower() == 'q':

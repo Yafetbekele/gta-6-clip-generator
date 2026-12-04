@@ -49,7 +49,8 @@ class QueueTests(unittest.TestCase):
         self.settings.write_text(json.dumps(self.cfg))
 
     def job(self, now=100000):
-        return self.queue.next(now)['job']
+        job = self.queue.next(now)['job']
+        return None if job and job.get('kind') == 'metrics' else job  # Upload jobs only.
 
     def event(self, job, event, now=100001, **extra):
         return self.queue.event({'job_id':job['id'], 'event':event, 'channel_id':CHANNEL, **extra}, now)
@@ -247,6 +248,58 @@ class QueueTests(unittest.TestCase):
             self.assertEqual(db.execute('SELECT COUNT(*) FROM posts').fetchone()[0], 1)
         self.event(job,'failed',detail='Stopped')
         with self.assertRaises(ValueError):self.event(job,'start')
+
+    def stats_db(self):
+        import sqlite3
+        db = sqlite3.connect(self.root / 'data' / 'state.sqlite3')
+        self.addCleanup(db.close)
+        return db
+
+    def post_one(self):
+        job=self.job();self.event(job,'start');self.event(job,'posted',url='https://youtube.com/shorts/abcdefghijk')
+        return job
+
+    def test_views_after_upload_are_saved_for_the_exact_channel(self):
+        job=self.post_one()
+        rows=[{'href':'/video/abcdefghijk/edit','views':'1,234','comments':'5','visibility':'Public','title':'A good moment | @streamer'},
+              {'href':'/video/zzzzzzzzzzz/edit','views':'1.2K','visibility':'Public'}]
+        with self.assertRaisesRegex(ValueError,'Channel identity'):
+            self.queue.metrics({'job_id':job['id'],'channel_id':'UC'+'b'*22,'rows':rows},now=100002)
+        self.assertEqual(self.queue.metrics({'job_id':job['id'],'channel_id':CHANNEL,'rows':rows},now=100002)['saved'],1)
+        with self.stats_db() as db:
+            self.assertEqual(db.execute("SELECT video_id,views,comments FROM post_stats").fetchall(),[('abcdefghijk',1234,5)])
+        # A fresh per-upload read means no idle refresh is handed out for this channel.
+        self.assertIsNone(self.queue.next(100003)['job'])
+
+    def test_quiet_channel_gets_one_read_only_refresh_then_waits(self):
+        self.post_one()
+        later=100001+13*3600
+        refresh=self.queue.next(later)['job']
+        self.assertEqual((refresh['kind'],refresh['channel_id']),('metrics',CHANNEL))
+        self.assertIn('Reading views',self.queue.next(later+1)['reason'])  # One thing at a time.
+        self.queue.metrics({'job_id':refresh['id'],'channel_id':CHANNEL,'rows':[]},now=later+2)
+        with self.assertRaisesRegex(ValueError,'finished'):
+            self.queue.metrics({'job_id':refresh['id'],'channel_id':CHANNEL,'rows':[]},now=later+3)
+        nxt=self.queue.next(later+4)['job']
+        self.assertTrue(nxt is None or nxt.get('kind')!='metrics')
+
+    def test_failed_refresh_retries_after_two_hours_and_never_touches_uploads(self):
+        self.post_one()
+        later=100001+13*3600
+        refresh=self.queue.next(later)['job']
+        self.queue.metrics({'job_id':refresh['id'],'channel_id':CHANNEL,'failed':True,'detail':'Stopped at YouTube account menu'},now=later+1)
+        nxt=self.queue.next(later+60)['job']
+        self.assertTrue(nxt is None or nxt.get('kind')!='metrics')
+        self.assertEqual(self.queue.next(later+2*3600+2)['job']['kind'],'metrics')
+        self.assertEqual(self.queue.status()['attention'],[])
+        with self.queue.db() as db:
+            self.assertEqual(db.execute("SELECT state FROM posts").fetchone()[0],'posted')
+
+    def test_views_rows_are_bounded_plain_text(self):
+        job=self.post_one()
+        for rows in ([{'href':1}], [{}]*61, 'x'):
+            with self.assertRaises(ValueError):
+                self.queue.metrics({'job_id':job['id'],'channel_id':CHANNEL,'rows':rows},now=100002)
 
     def test_bad_ready_file_pauses_only_its_own_account(self):
         self.cfg['accounts']['alpha']={'youtube':{'channel_id':'UC'+'b'*22,'auto_post':True}}

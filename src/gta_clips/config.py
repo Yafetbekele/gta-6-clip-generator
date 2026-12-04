@@ -135,7 +135,6 @@ class RuntimeConfig:
     ingest_every_minutes: int = 0
     render_every_minutes: int = 15
     publish_every_minutes: int = 0
-    instagram_browser_accounts: tuple[str, ...] = ()
     ready_every_minutes: int = 30
     ready_per_day: int = 6
     # Days a ready-to-post day folder is kept.
@@ -175,7 +174,7 @@ def _minutes(value: str) -> int:
 
 @dataclass(frozen=True)
 class AccountConfig:
-    """One set of YouTube, TikTok and Instagram accounts fed by Twitch categories or by streamers.
+    """One YouTube account set fed by Twitch categories or by streamers.
 
     A streamer account (``streamers`` set, no category) gets clips only from those Twitch
     channels, whatever they are streaming, and those channels' clips go only to it.
@@ -190,11 +189,9 @@ class AccountConfig:
     label: str = ""
     # Where this set's clips are posted, for people posting by hand. Names only, never logins.
     youtube: str = ""
-    tiktok: str = ""
-    instagram: str = ""
     # The sign-in email for these accounts, shown in notes. Never a password.
     email: str = ""
-    # Platforms where this set's account is banned, such as ["instagram"]. Reports mark them.
+    # Platforms where this set's account is banned, such as ["youtube"]. Reports mark them.
     banned: tuple[str, ...] = ()
     more_categories: tuple[str, ...] = ()
     # Twitch logins this set follows instead of a category (a streamer account).
@@ -218,7 +215,7 @@ class AccountConfig:
     @property
     def destinations(self) -> tuple[tuple[str, str], ...]:
         return tuple((platform, handle) for platform, handle in
-                     (("YouTube", self.youtube), ("TikTok", self.tiktok), ("Instagram", self.instagram)) if handle)
+                     (("YouTube", self.youtube),) if handle)
 
 
 @dataclass(frozen=True)
@@ -286,7 +283,11 @@ class Config:
         return sum(feed.channels for feed in self.feeds)
 
 
-PLATFORMS = ("youtube", "instagram", "tiktok")
+PLATFORMS = ("youtube",)
+# Destinations that are no longer supported. The live config.toml still names them (account handles,
+# banned entries, [schedule.*] tables and a runtime list), so they are accepted and ignored.
+RETIRED_PLATFORMS = ("instagram", "tiktok")
+RETIRED_RUNTIME_KEYS = ("instagram_browser_accounts",)
 
 
 def _table(value: object, path: str, allowed: Iterable[str]) -> dict:
@@ -429,7 +430,7 @@ def _editing(raw: object) -> EditingConfig:
 
 
 def _schedule(raw: object) -> dict[str, ScheduleConfig]:
-    platforms = _table(raw, "schedule", PLATFORMS)
+    platforms = _table(raw, "schedule", PLATFORMS + RETIRED_PLATFORMS)
     schedule = {}
     for platform in PLATFORMS:
         path = f"schedule.{platform}"
@@ -494,7 +495,7 @@ def _accounts(raw: object) -> tuple[AccountConfig, ...]:
     accounts = []
     for index, value in enumerate(raw, start=1):
         path = f"accounts #{index}"
-        options = _table(value, path, (field.name for field in fields(AccountConfig)))
+        options = _table(value, path, (*(field.name for field in fields(AccountConfig)), *RETIRED_PLATFORMS))
         name = _text(options.get("name"), f"{path}.name").lower()
         # The name is also the clip folder, so keep it to safe characters.
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", name):
@@ -508,7 +509,7 @@ def _accounts(raw: object) -> tuple[AccountConfig, ...]:
         if not isinstance(label, str) or "\n" in label:
             raise ConfigError(f"{path}.label must be a single line of text")
         handles = {}  # Names and emails only; passwords never belong in the config.
-        for platform in ("youtube", "tiktok", "instagram", "email"):
+        for platform in ("youtube", "email"):
             handle = options.get(platform, "")
             if not isinstance(handle, str) or "\n" in handle or len(handle) > 100:
                 raise ConfigError(f"{path}.{platform} must be a channel or account name on one line")
@@ -517,11 +518,13 @@ def _accounts(raw: object) -> tuple[AccountConfig, ...]:
         banned = options.get("banned", [])
         if not isinstance(banned, list) or any(
                 not isinstance(entry, str)
-                or not re.fullmatch(rf"({'|'.join(PLATFORMS)})(:@?[A-Za-z0-9_.]{{1,30}})?", entry.strip())
+                or not re.fullmatch(rf"({'|'.join(PLATFORMS + RETIRED_PLATFORMS)})(:@?[A-Za-z0-9_.]{{1,30}})?",
+                                    entry.strip())
                 for entry in banned):
             raise ConfigError(f"{path}.banned must list platforms ({', '.join(PLATFORMS)}) "
-                              'or earlier handles such as "instagram:old_handle"')
-        banned = [entry.strip().replace(":@", ":") for entry in banned]
+                              'or earlier handles such as "youtube:old_handle"')
+        banned = [entry.strip().replace(":@", ":") for entry in banned
+                  if entry.strip().split(":")[0] in PLATFORMS]
         streamers = options.get("streamers", [])
         if not isinstance(streamers, list) or len(streamers) > 20 or any(
                 not isinstance(login, str) or not re.fullmatch(r"[a-z0-9_]{1,25}", login.strip().lower())
@@ -571,19 +574,12 @@ def _interval(value: object, path: str) -> int:
 
 
 def _runtime(raw: object) -> RuntimeConfig:
-    options = _table(raw, "runtime", (field.name for field in fields(RuntimeConfig)))
+    options = _table(raw, "runtime", (*(field.name for field in fields(RuntimeConfig)), *RETIRED_RUNTIME_KEYS))
     defaults = RuntimeConfig()
     days = options.get("watch_days", list(defaults.watch_days))
     if not isinstance(days, list) or any(day not in DAYS for day in days):
         raise ConfigError(f"runtime.watch_days must list days from {', '.join(DAYS)}")
-    browser_accounts = options.get("instagram_browser_accounts", [])
-    if not isinstance(browser_accounts, list) or any(
-        not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", name)
-        for name in browser_accounts
-    ):
-        raise ConfigError("runtime.instagram_browser_accounts must list account folder names")
     return RuntimeConfig(
-        instagram_browser_accounts=tuple(browser_accounts),
         watch_days=tuple(day for day in DAYS if day in days),
         watch_start=_clock(options.get("watch_start", defaults.watch_start), "runtime.watch_start"),
         watch_end=_clock(options.get("watch_end", defaults.watch_end), "runtime.watch_end"),

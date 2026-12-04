@@ -24,6 +24,9 @@ from .db import worker_lock, WorkerBusy
 MODE = "normal_chrome_extension"
 PORT = 18761
 LEASE_SECONDS = 1800
+METRICS_STALE_SECONDS = 12 * 3600   # Refresh a quiet channel's views after this long.
+METRICS_RETRY_SECONDS = 2 * 3600    # After a failed read, wait before trying that channel again.
+METRICS_LEASE_SECONDS = 600
 
 
 class LoopbackHTTPServer(ThreadingHTTPServer):
@@ -58,6 +61,11 @@ class Queue:
                     PRIMARY KEY(run_id,account));
                 CREATE TABLE IF NOT EXISTS chrome_test_jobs (
                     job_id TEXT PRIMARY KEY, run_id TEXT, account TEXT);
+                CREATE TABLE IF NOT EXISTS chrome_metric_jobs (
+                    id TEXT PRIMARY KEY, account TEXT, channel_id TEXT, state TEXT,
+                    created REAL, expires REAL, detail TEXT);
+                CREATE TABLE IF NOT EXISTS chrome_metric_reads (
+                    account TEXT PRIMARY KEY, checked REAL, ok INTEGER, detail TEXT);
             ''')
             if 'label' not in {r[1] for r in db.execute('PRAGMA table_info(chrome_channel_bindings)')}:
                 db.execute('ALTER TABLE chrome_channel_bindings ADD COLUMN label TEXT')
@@ -88,6 +96,69 @@ class Queue:
                               "enabled": t["youtube"].get("auto_post") is True}
                              for a, t in config["accounts"].items() if "youtube" in t]}
 
+    @staticmethod
+    def _channel_payload(db, account, target):
+        binding = db.execute("SELECT handle,label FROM chrome_channel_bindings WHERE channel_id=?", (target["channel_id"],)).fetchone()
+        return {"account": account, "channel_id": target["channel_id"],
+                "channel_handle": binding[0] if binding else None,
+                "channel_label": binding[1] if binding else None}
+
+    def _metrics_job(self, db, config, now):
+        """A read-only views refresh for the channel whose numbers are oldest."""
+        stale = []
+        for account, targets in config["accounts"].items():
+            target = targets.get("youtube", {})
+            if not re.fullmatch(r"UC[\w-]{22}", target.get("channel_id", "")):
+                continue
+            if not db.execute("SELECT 1 FROM posts WHERE platform='youtube' AND account=? AND state='posted'", (account,)).fetchone():
+                continue
+            read = db.execute("SELECT checked,ok FROM chrome_metric_reads WHERE account=?", (account,)).fetchone()
+            wait = METRICS_STALE_SECONDS if not read or read[1] else METRICS_RETRY_SECONDS
+            if read and now - read[0] < wait:
+                continue
+            stale.append((read[0] if read else 0, account, target))
+        if not stale:
+            return None
+        _, account, target = min(stale, key=lambda r: (r[0], r[1]))
+        payload = {"id": secrets.token_urlsafe(24), "kind": "metrics", **self._channel_payload(db, account, target)}
+        db.execute("INSERT INTO chrome_metric_jobs VALUES(?,?,?,?,?,?,?)",
+                   (payload["id"], account, target["channel_id"], "reserved", now, now + METRICS_LEASE_SECONDS, ""))
+        return payload
+
+    def metrics(self, data, now=None):
+        """Save Studio view counts read by the extension for one exact channel."""
+        from .youtube_metrics import save_snapshot
+        now = time.time() if now is None else now
+        job_id = data.get("job_id")
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            upload = db.execute("SELECT account,payload FROM chrome_jobs WHERE id=?", (job_id,)).fetchone()
+            refresh = db.execute("SELECT account,channel_id,state,expires FROM chrome_metric_jobs WHERE id=?", (job_id,)).fetchone()
+            if upload:
+                account, channel = upload["account"], json.loads(upload["payload"])["channel_id"]
+            elif refresh and refresh["state"] == "reserved" and refresh["expires"] > now:
+                account, channel = refresh["account"], refresh["channel_id"]
+            else:
+                raise ValueError("Unknown or finished views job")
+            if data.get("channel_id") != channel:
+                raise ValueError("Channel identity does not match the views job")
+            if data.get("failed"):
+                detail = str(data.get("detail", "Views read failed"))[:300]
+                db.execute("INSERT OR REPLACE INTO chrome_metric_reads VALUES(?,?,?,?)", (account, now, 0, detail))
+                db.execute("UPDATE chrome_metric_jobs SET state='failed',detail=? WHERE id=?", (detail, job_id))
+                return {"ok": True}
+        # Studio rows go to the stats database outside the queue's write lock.
+        saved = save_snapshot(self.settings, account, data.get("rows"), now)
+        with self.db() as db:
+            db.execute("INSERT OR REPLACE INTO chrome_metric_reads VALUES(?,?,?,?)", (account, now, 1, f"Saved {saved} view snapshots"))
+            db.execute("UPDATE chrome_metric_jobs SET state='done',detail=? WHERE id=?", (f"Saved {saved}", job_id))
+        try:
+            from .view_tracking import export_tracking
+            export_tracking(self.settings)
+        except Exception as exc:  # The report is optional; the numbers are already saved.
+            logging.warning("View tracking report not refreshed (%s)", type(exc).__name__)
+        return {"ok": True, "saved": saved}
+
     def next(self, now=None):
         now = time.time() if now is None else now
         config = self.config()
@@ -102,6 +173,9 @@ class Queue:
             db.execute("UPDATE chrome_test_accounts SET state='held',detail='Test lease expired; inspect Studio' WHERE (run_id,account) IN (SELECT t.run_id,t.account FROM chrome_test_jobs t JOIN chrome_jobs j ON j.id=t.job_id WHERE j.state='expired') AND state IN ('reserved','uploading')")
             if db.execute("SELECT 1 FROM chrome_jobs WHERE state IN ('reserved','uploading')").fetchone():
                 return {"job": None, "reason": "An upload is already in progress"}
+            db.execute("UPDATE chrome_metric_jobs SET state='expired' WHERE state='reserved' AND expires<=?", (now,))
+            if db.execute("SELECT 1 FROM chrome_metric_jobs WHERE state='reserved'").fetchone():
+                return {"job": None, "reason": "Reading views; uploads continue afterwards"}
             test = db.execute("SELECT id FROM chrome_test_runs WHERE active=1 ORDER BY started DESC LIMIT 1").fetchone()
             # Least recently attempted first, rather than always starting with GTA1.
             candidates = []
@@ -140,9 +214,7 @@ class Queue:
                     payload = {"id": secrets.token_urlsafe(24), "account": account,
                                "channel_id": target["channel_id"], "clip_id": clip.clip_id,
                                "file": str(clip.file), "title": clip.title, "description": clip.description}
-                    binding = db.execute("SELECT handle,label FROM chrome_channel_bindings WHERE channel_id=?", (target["channel_id"],)).fetchone()
-                    payload["channel_handle"] = binding[0] if binding else None
-                    payload["channel_label"] = binding[1] if binding else None
+                    payload.update(self._channel_payload(db, account, target))
                     db.execute("INSERT INTO chrome_jobs VALUES(?,?,?,?,?,?,?,?,?)",
                                (payload["id"], account, clip.clip_id, clip.digest,
                                 json.dumps(payload), "reserved", now, now + 90, ""))
@@ -153,6 +225,9 @@ class Queue:
                 if test:self._test_skip(db,test[0],account,"No unposted ready clips")
             if test:
                 return {"job":None,"reason":"Test run is paused for review. Use “Finish test and resume regular posting” when the results look right."}
+            refresh = self._metrics_job(db, config, now)
+            if refresh:
+                return {"job": refresh}
         return {"job": None, "reason": "Waiting for clips, posting interval, login attention or daily quota"}
 
     def job_status(self, data, now=None):
@@ -353,7 +428,7 @@ def handler_for(queue, token, port):
                 return self.send(403, {"error": "Pair this extension first"})
             try:
                 size = int(self.headers.get("Content-Length", "0"))
-                if not 0 <= size <= 4096:
+                if not 0 <= size <= (131072 if self.path == "/metrics" else 4096):
                     raise ValueError("Request too large")
                 data = json.loads(self.rfile.read(size) or b"{}")
                 if not isinstance(data, dict):
@@ -362,6 +437,8 @@ def handler_for(queue, token, port):
                     result = queue.next()
                 elif self.path == "/event":
                     result = queue.event(data)
+                elif self.path == "/metrics":
+                    result = queue.metrics(data)
                 elif self.path == '/job-status':
                     result = queue.job_status(data)
                 elif self.path == "/finish-test" and data.get("confirm") is True:

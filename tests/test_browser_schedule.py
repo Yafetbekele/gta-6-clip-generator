@@ -14,7 +14,7 @@ class ScheduleTests(BrowserUploadTests):
         self.assertTrue(144 * 60 <= delay <= 174 * 60)
         self.assertEqual(delay, posting_spacing('test', 'youtube', target, 10000))
         offsets = {posting_spacing(a, p, target, start) for a in ('first', 'second')
-                   for p in ('youtube', 'tiktok', 'instagram') for start in (10000, 20000)}
+                   for p in ('youtube', 'other') for start in (10000, 20000)}
         self.assertGreater(len(offsets), 1)
         clip, = scan(self.root, 'test')
         claim(self.db, 'youtube', 'test', clip)
@@ -56,19 +56,13 @@ class ScheduleTests(BrowserUploadTests):
         self.assertTrue(exists(self.db, 'youtube', 'test', failed))
         self.assertEqual(self.db.execute("select state from posts where clip_id='failed-clip'").fetchone()[0], 'held')
 
-    def test_review_submission_counts_as_test_and_is_not_retried(self):
-        clip, = scan(self.root, 'test')
-        claim(self.db, 'tiktok', 'test', clip)
-        finish(self.db, 'tiktok', 'test', clip, 'under_review')
-        self.db.execute('update posts set started=10000')
-        self.db.commit()
-        self.assertEqual(readiness(self.db, 'test', 'tiktok', {'auto_post': True}, 13600), 'ready')
-
     def test_tick_runs_two_accounts_concurrently(self):
         path = self.root / 'settings.json'
         path.write_text(json.dumps({
             'ready_folder': str(self.root), 'state_dir': str(self.root),
-            'accounts': {name: {'youtube': {'auto_post': True}} for name in ('first', 'second')},
+            # The live settings file still has entries for retired platforms; they are ignored.
+            'accounts': {name: {'youtube': {'auto_post': True}, 'tiktok': {'auto_post': True},
+                                'instagram': {'auto_post': True}} for name in ('first', 'second')},
         }), encoding='utf-8')
         barrier = threading.Barrier(2)
         def upload(*args):
@@ -82,6 +76,7 @@ class ScheduleTests(BrowserUploadTests):
             results = tick(path)
         self.assertEqual(run.call_count, 2)
         self.assertEqual([r['status'] for r in results], ['run completed'] * 2)
+        self.assertEqual({r['platform'] for r in results}, {'youtube'})
 
     def test_scheduler_requires_opt_in_but_no_test_upload(self):
         self.assertEqual(readiness(self.db,'test','youtube',{},10000), 'disabled')

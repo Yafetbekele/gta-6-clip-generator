@@ -3,8 +3,9 @@
 A ridge regression is fitted from each post's clip stats (chat, stream, audio, video), its
 platform, its account and when it went up to the log of its views 24 hours after posting, read from the stats
 snapshots. Comparing every post at the same age keeps older posts from winning just for being
-older. Each post is one row, so a clip posted on YouTube and Instagram counts twice. A platform
-whose posts all show zero views tells nothing about clips and is left out. Until MIN_POSTS posts
+older. Each post is one row, so a clip posted twice counts twice. Only YouTube posts are used;
+rows kept from retired platforms are ignored. A platform whose posts all show zero views tells
+nothing about clips and is left out. Until MIN_POSTS posts
 qualify there is no model and callers should pick clips at random, so early posts give a fair
 sample. Ratings and hand-picked weights play no part.
 
@@ -28,7 +29,7 @@ MIN_POSTS = 30
 TARGET_AGE = 24 * 3600
 # If no snapshot was taken before TARGET_AGE, one taken up to this age stands in for it.
 LATEST_STAND_IN = 36 * 3600
-PLATFORMS = ("youtube", "instagram", "tiktok")
+PLATFORMS = ("youtube",)
 PLATFORM = "platform="
 # Posting-time features. A clip not yet posted has no time, so it gets the average, like platform.
 TIME = "time:"

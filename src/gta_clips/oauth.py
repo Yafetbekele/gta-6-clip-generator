@@ -2,14 +2,12 @@
 
 from base64 import urlsafe_b64encode
 from collections.abc import Callable
-from getpass import getpass
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 import json
 import os
-import re
 import secrets
 import time
 import webbrowser
@@ -19,11 +17,6 @@ import requests
 from .db import connect
 
 GOOGLE_TOKEN = "https://oauth2.googleapis.com/token"
-TIKTOK_TOKEN = "https://open.tiktokapis.com/v2/oauth/token/"
-# Instagram publishing goes through Meta's Unified login (Facebook Login for Business). New Meta
-# apps cannot use "API setup with Instagram login", so tokens come from the app dashboard instead.
-INSTAGRAM_GRAPH = "https://graph.facebook.com"
-INSTAGRAM_DEFAULT_VERSION = "v25.0"
 TWITCH_TOKEN = "https://id.twitch.tv/oauth2/token"
 GOOGLE_SCOPES = ("https://www.googleapis.com/auth/youtube.upload",
                  "https://www.googleapis.com/auth/youtube.readonly",
@@ -159,73 +152,16 @@ def _twitch_authorize(state: str) -> dict:
     })
 
 
-def instagram_version() -> str:
-    version = os.getenv("INSTAGRAM_GRAPH_VERSION") or INSTAGRAM_DEFAULT_VERSION
-    if not re.fullmatch(r"v\d+\.\d+", version):
-        raise ValueError("INSTAGRAM_GRAPH_VERSION must look like v25.0")
-    return version
-
-
-def _instagram_token(expected_handle: str | None) -> dict:
-    """A long-lived token pasted from the Meta app dashboard (Unified login), checked before saving.
-
-    The dashboard's "Generate token" button gives a token tied to one Instagram professional
-    account. It is not refreshed with ig_refresh_token; when Meta stops accepting it, generate a
-    new one in the dashboard and run this again.
-    """
-    account_id = input("Instagram account ID from the Meta app dashboard (digits): ").strip()
-    if not account_id.isdecimal():
-        raise ValueError("The Instagram account ID is the long number under the account name")
-    secret = getpass("Paste the token from Generate token (hidden), then Enter: ").strip()
-    if not secret:
-        raise ValueError("No token was pasted")
-    base = f"{INSTAGRAM_GRAPH}/{instagram_version()}"
-    response = requests.get(f"{base}/{account_id}", params={"fields": "id,username", "access_token": secret},
-                            timeout=30)
-    if not response.ok:
-        code = response.json().get("error", {}).get("code") if response.content else None
-        raise RuntimeError(f"Meta did not accept that token for account {account_id} "
-                           f"(HTTP {response.status_code}, error {code})")
-    username = response.json().get("username", "")
-    if expected_handle and username.casefold() != expected_handle.lstrip("@").casefold():
-        raise RuntimeError(f"That token belongs to @{username}, not @{expected_handle.lstrip('@')}")
-    limit = requests.get(f"{base}/{account_id}/content_publishing_limit",
-                         params={"fields": "quota_usage", "access_token": secret}, timeout=30)
-    if not limit.ok:
-        raise RuntimeError(f"That token cannot read the publishing limit (HTTP {limit.status_code}); "
-                           "check instagram_content_publish in the login configuration")
-    print(f"Token works for @{username}.")
-    return {"access_token": secret, "user_id": account_id, "username": username,
-            "login": "unified", "expires_in": 10 * 365 * 86400}
-
-
-def authorize(path: Path, platform: str, account: str | None = None, expected_handle: str | None = None):
+def authorize(path: Path, platform: str, account: str | None = None):
     if account and platform == "twitch":
         raise ValueError("Twitch chat uses one login for every account set")
+    if platform not in ("youtube", "twitch"):
+        raise ValueError(f"Unsupported platform: {platform}")
     state = secrets.token_urlsafe(32)
     if platform == "youtube":
         token = _google_authorize(state)
-    elif platform == "twitch":
-        token = _twitch_authorize(state)
-    elif platform == "instagram":
-        token = _instagram_token(expected_handle)
     else:
-        client_id = env("TIKTOK_CLIENT_KEY")
-        secret = env("TIKTOK_CLIENT_SECRET")
-        redirect = env("TIKTOK_REDIRECT_URI")
-        destination = urlsplit(redirect)
-        if destination.scheme != "https" or not destination.hostname or destination.query or destination.fragment:
-            raise ValueError("TIKTOK_REDIRECT_URI must be an HTTPS callback URL without a query or fragment")
-        query = {"client_key": client_id, "redirect_uri": redirect, "response_type": "code",
-                 "scope": "video.upload", "state": state}
-        url = f"https://www.tiktok.com/v2/auth/authorize/?{urlencode(query)}"
-        print(f"Open this URL to authorize {platform}:\n{url}")
-        callback = getpass("Paste the complete URL from the callback address bar: ").strip()
-        code = _verify_callback(callback, redirect, state)["code"][0]
-        token = _token_request(TIKTOK_TOKEN, {
-            "client_key": client_id, "client_secret": secret, "redirect_uri": redirect,
-            "grant_type": "authorization_code", "code": code,
-        })
+        token = _twitch_authorize(state)
     _save_token(path, token_key(platform, account), {**token, "authorization_id": secrets.token_hex(16)})
     where = f" for account set {account}" if account else ""
     print(f"Authorized {platform}{where}. Tokens are stored in the local database.")
@@ -245,9 +181,6 @@ def access_token(path: Path, platform: str, account: str | None = None) -> tuple
         option = f" --account {account}" if account else ""
         raise RuntimeError(f"Run gta-clips auth {platform}{option} first")
     token = json.loads(saved["token"])
-    if platform == "instagram":
-        # Unified login tokens cannot be refreshed here; Meta's error on use says when to paste a new one.
-        return token["access_token"], token
     if token["expires_at"] <= time.time() + 120:
         if platform == "twitch":
             new = _token_request(TWITCH_TOKEN, {
@@ -255,12 +188,9 @@ def access_token(path: Path, platform: str, account: str | None = None) -> tuple
                 "grant_type": "refresh_token", "refresh_token": token["refresh_token"],
             })
         else:
-            tiktok = platform == "tiktok"
-            prefix = "TIKTOK" if tiktok else "YOUTUBE"
-            id_field = "client_key" if tiktok else "client_id"
-            new = _token_request(TIKTOK_TOKEN if tiktok else GOOGLE_TOKEN, {
-                id_field: env(f"{prefix}_{'CLIENT_KEY' if tiktok else 'CLIENT_ID'}"),
-                "client_secret": env(f"{prefix}_CLIENT_SECRET"),
+            new = _token_request(GOOGLE_TOKEN, {
+                "client_id": env("YOUTUBE_CLIENT_ID"),
+                "client_secret": env("YOUTUBE_CLIENT_SECRET"),
                 "grant_type": "refresh_token", "refresh_token": token["refresh_token"],
             })
         token = _save_token(path, key, new, token)

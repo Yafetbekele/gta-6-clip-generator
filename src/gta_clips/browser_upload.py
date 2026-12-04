@@ -30,11 +30,9 @@ def upload_slot(state):
             raise WorkerBusy('Two uploads are already running; retry when one finishes')
         yield
 
-PLATFORMS = ("youtube", "tiktok", "instagram")
+PLATFORMS = ("youtube",)
 START = {
     "youtube": "https://studio.youtube.com/",
-    "tiktok": "https://www.tiktok.com/tiktokstudio/upload",
-    "instagram": "https://www.instagram.com/",
 }
 
 
@@ -105,22 +103,6 @@ def ledger(path: Path):
     return db
 
 
-class InstagramRestricted(RuntimeError):
-    pass
-
-
-def assert_instagram_available(page):
-    url = page.url if isinstance(page.url, str) else ''
-    path = urlsplit(url).path.lower()
-    restricted = ('/accounts/suspended', '/accounts/disabled', '/accounts/appeal',
-                  '/challenge', '/checkpoint', '/accounts/confirm_email', '/accounts/verify')
-    if any(path.startswith(prefix) for prefix in restricted):
-        raise InstagramRestricted('Instagram appeal or identity verification required; complete it manually, then run verify-login')
-    prompts = re.compile(r"^(?:You submitted an appeal|We suspended your account|Your account (?:has been suspended|has been disabled|is suspended)|Confirm your identity|Help us confirm you own this account|Upload a photo of yourself|Take a video selfie|Enter your mobile number|Enter your phone number)[.!]?$", re.I)
-    if page.get_by_text(prompts, exact=True).first.is_visible() is True:
-        raise InstagramRestricted('Instagram appeal or identity verification required; complete it manually, then run verify-login')
-
-
 def set_account_block(db, platform, account, target, reason):
     identity = target.get('channel_id' if platform == 'youtube' else 'handle', '').lstrip('@').lower()
     with db:
@@ -143,19 +125,6 @@ def verify_saved_account(page, platform, account, target, db):
         verified = True
         with db:
             db.execute('DELETE FROM account_blocks WHERE platform=? AND account=?', (platform, account))
-    except InstagramRestricted as exc:
-        set_account_block(db, platform, account, target, str(exc))
-        raise
-    except Exception:
-        if platform == 'instagram' and page is not None:
-            try:
-                assert_instagram_available(page)
-            except InstagramRestricted as exc:
-                set_account_block(db, platform, account, target, str(exc))
-                raise
-            except Exception:
-                pass
-        raise
     finally:
         with db:
             db.execute('INSERT OR REPLACE INTO login_checks VALUES (?,?,?,?,?)',
@@ -194,75 +163,13 @@ def button(page, name):
 
 def verify_account(page, platform, target):
     """Check authenticated identity from the site's own account navigation, not supplied text."""
-    # Studio's sidebar has no Profile link; use TikTok's main navigation for identity.
-    identity_url = 'https://www.tiktok.com/foryou' if platform == 'tiktok' else START[platform]
-    page.goto(identity_url, wait_until="domcontentloaded")
-    if platform == 'instagram':
-        assert_instagram_available(page)
-    if platform == 'tiktok' and urlsplit(page.url).path.rstrip('/') == '/about':
-        raise RuntimeError('TikTok redirected verification to About. Open login, choose Watch TikTok, and confirm your Profile is @'
-                           + target['handle'].lstrip('@') + '; close that window before verifying again')
-    if platform == "youtube":
-        page.wait_for_url(re.compile(r"https://studio\.youtube\.com/channel/[^/?]+(?:[/?].*)?$"))
-        actual = urlsplit(page.url).path.split("/")[2]
-        if actual != target["channel_id"]:
-            raise RuntimeError("YouTube channel does not match configured channel_id")
-    elif platform == 'instagram':
-        profile = page.get_by_role('link', name='Profile', exact=True)
-        if not profile.is_visible():
-            # Scope to the sidebar containing Home; feed/suggestion avatars are not identity.
-            home = page.locator('svg[aria-label="Home"]')
-            home.wait_for(state='visible')
-            sidebar = home.locator('xpath=ancestor::*[.//a//img[contains(@alt,"profile picture")]][1]')
-            profile = sidebar.locator('a').filter(has=page.locator('img[alt$="profile picture"]')).first
-        profile.wait_for(state='visible')
-        actual = urlsplit(profile.get_attribute('href') or '').path.strip('/').lower()
-        if actual != target['handle'].lstrip('@').lower():
-            raise RuntimeError(f'Instagram signed-in username @{actual} does not match configured handle')
-        assert_instagram_available(page)
-    else:
-        # A missing or renamed Profile link fails closed instead of guessing an account.
-        profile = page.get_by_role("link", name=re.compile(r"^(Profile|View profile)$", re.I))
-        if platform == 'tiktok' and not profile.is_visible():
-            # Wait for either navigation layout to hydrate before selecting a path.
-            page.locator('a[data-e2e="nav-profile"], svg[class*="StyledAvatar"], button[aria-label="Profile"]').first.wait_for(state='visible')
-            # New navigation nests a role=listitem button inside the profile anchor,
-            # so its accessible link name is not reliably "Profile".
-            nav_profile = page.locator('a[data-e2e="nav-profile"]')
-            try:
-                nav_profile.wait_for(state='visible', timeout=3000)
-            except Exception:
-                pass
-            if nav_profile.is_visible():
-                profile = nav_profile
-        actual = None
-        if platform == 'tiktok' and not profile.is_visible():
-            profile_button = page.get_by_role('button', name='Profile', exact=True)
-            # Allow the account navigation to finish rendering before choosing a layout.
-            try:
-                profile_button.wait_for(state='visible', timeout=3000)
-            except Exception:
-                pass
-            if profile_button.is_visible():
-                profile_button.click()
-                page.wait_for_url(re.compile(r'https://www\.tiktok\.com/@[^/?]+/?(?:\?.*)?$'))
-                actual = urlsplit(page.url).path.strip('/').lstrip('@').lower()
-            else:
-                # Collapsed layout hides View profile in the avatar hover menu.
-                avatar = page.locator('svg[class*="StyledAvatar"]')
-                avatar.wait_for(state='visible')
-                avatar.hover()
-        if actual is None:
-            try:
-                profile.wait_for(state="visible")
-            except Exception:
-                raise RuntimeError(f'Could not find your signed-in {platform} Profile link; check login in the dedicated window') from None
-            actual = urlsplit(profile.get_attribute("href") or "").path.strip("/").lstrip("@").lower()
-        if actual != target["handle"].lstrip("@").lower():
-            raise RuntimeError(f"{platform} Profile link does not match configured handle")
-        if platform == 'tiktok':
-            page.goto(START[platform], wait_until='domcontentloaded')
-            page.locator('input[type="file"]').first.wait_for(state='attached')
+    if platform != "youtube":
+        raise ValueError(f"Unsupported platform: {platform}")
+    page.goto(START[platform], wait_until="domcontentloaded")
+    page.wait_for_url(re.compile(r"https://studio\.youtube\.com/channel/[^/?]+(?:[/?].*)?$"))
+    actual = urlsplit(page.url).path.split("/")[2]
+    if actual != target["channel_id"]:
+        raise RuntimeError("YouTube channel does not match configured channel_id")
 
 
 def wait_youtube_checks(page, timeout=600):
@@ -303,110 +210,7 @@ def youtube(page, clip, publish):
     return url
 
 
-def confirm_tiktok_post(page, timeout=180, title=None):
-    deadline = time.monotonic() + timeout
-    confirmed = False
-    while time.monotonic() < deadline:
-        if page.get_by_text('Your video has been uploaded', exact=False).is_visible():
-            return 'posted'
-        # A completed submission can enter moderation without being public yet.
-        review = page.get_by_text(re.compile(r'^(?:(?:Your|This) (?:video|post) is (?:under review|being reviewed)|(?:Video|Post) (?:under review|submitted for review))[.!]?$', re.I))
-        if review.is_visible():
-            return 'under_review'
-        # Studio can redirect straight to Posts instead of showing a success toast.
-        # Match this submission, never an unrelated older video's review badge.
-        if title:
-            entry = page.get_by_text(title, exact=False)
-            if entry.count() == 1 and entry.is_visible():
-                row = entry.locator('xpath=ancestor::*[.//*[normalize-space(text())="Everyone" or normalize-space(text())="Only me" or normalize-space(text())="Friends"]][1]')
-                if row.count() == 1:
-                    if row.get_by_text('Content under review', exact=True).is_visible():
-                        print('TikTok accepted this clip for review; it may remain private until review completes.', flush=True)
-                        return 'under_review'
-                    if row.get_by_text('Everyone', exact=True).is_visible():
-                        return 'posted'
-        # Studio asks for a second confirmation when content checks are pending.
-        if not confirmed and page.get_by_text('Continue to post?', exact=True).is_visible():
-            button(page, 'Post now').click()
-            confirmed = True
-        page.wait_for_timeout(1000)
-    raise RuntimeError('TikTok publication was not confirmed; inspect Posts before retrying')
-
-
-def ensure_tiktok_everyone(page):
-    """Check the audience field itself, never unrelated caption/page text."""
-    label = page.get_by_text('Who can see this post', exact=True)
-    label.wait_for(state='visible')
-    field = label.locator('xpath=ancestor::*[.//*[@role="combobox"] or .//select or .//*[normalize-space(text())="Everyone" or normalize-space(text())="Friends" or normalize-space(text())="Only you"]][1]')
-    field.wait_for(state='visible')
-    everyone = field.get_by_text('Everyone', exact=True)
-    if not everyone.is_visible():
-        current = field.get_by_text(re.compile(r'^(Friends|Only you)$'))
-        current.click()
-        # TikTok may render the dropdown options outside the field container.
-        page.get_by_text('Everyone', exact=True).click()
-    everyone.wait_for(state='visible')
-    # An open list could expose Everyone without selecting it; never post with it open.
-    if field.get_by_text(re.compile(r'^(Friends|Only you)$')).count():
-        raise RuntimeError('TikTok audience could not be confirmed as Everyone; inspect before posting')
-
-
-def tiktok(page, clip, publish):
-    if not publish:
-        raise ValueError("TikTok supports preview or explicit publish; no automated draft mode")
-    caption = f"{clip.title}\n\n{clip.description}"
-    if len(caption) > 2200:
-        raise ValueError("TikTok caption exceeds conservative 2200-character limit")
-    page.locator('input[type="file"]').set_input_files(str(clip.file))
-    page.locator('[contenteditable="true"]').fill(caption)
-    ensure_tiktok_everyone(page)
-    button(page, "Post").click(timeout=600_000)
-    state = confirm_tiktok_post(page, title=clip.title)
-    # TikTok may not expose the resulting URL in its success modal.
-    return UploadResult(state)
-
-
-def instagram(page, clip, publish):
-    if not publish:
-        raise ValueError("Instagram supports preview or explicit publish; no automated draft mode")
-    caption = f"{clip.title}\n\n{clip.description}"
-    if len(caption) > 2200:
-        raise ValueError("Instagram caption exceeds 2200 characters")
-    assert_instagram_available(page)
-    create = page.get_by_role("link", name=re.compile(r"^New post$|^Create$", re.I))
-    if create.is_visible():
-        create.click()
-    else:
-        page.locator('svg[aria-label="Post"]').click()
-    assert_instagram_available(page)
-    page.locator('input[type="file"]').set_input_files(str(clip.file))
-    notice = page.get_by_role('dialog').filter(has_text='Video posts are now shared as reels')
-    try:
-        notice.wait_for(state='visible', timeout=3000)
-    except Exception:
-        pass
-    if notice.is_visible():
-        notice.get_by_role('button', name='OK', exact=True).click()
-    print('Instagram: selecting original crop', flush=True)
-    crop = button(page, "Select crop").first
-    if crop.is_visible():
-        crop.click()
-    else:
-        page.locator('svg[aria-label="Select crop"]').click()
-    page.get_by_text("Original", exact=True).click()
-    print('Instagram: opening caption editor', flush=True)
-    button(page, "Next").click()
-    button(page, "Next").click()
-    page.get_by_role("textbox", name=re.compile(r'^(Write|Add) a caption\.\.\.$')).fill(caption)
-    assert_instagram_available(page)
-    print('Instagram: submitting post', flush=True)
-    button(page, "Share").click()
-    print('Instagram: waiting for sharing confirmation', flush=True)
-    page.get_by_text(re.compile(r"^Your (?:reel|post) has been shared\.?$", re.I)).wait_for(timeout=180_000)
-    return ""
-
-
-ADAPTERS = {"youtube": youtube, "tiktok": tiktok, "instagram": instagram}
+ADAPTERS = {"youtube": youtube}
 
 
 def chrome_executable():
@@ -439,14 +243,14 @@ def settings(path, account, platform, *, require_identity=True):
     config = json.loads(path.read_text(encoding="utf-8-sig"))
     if not re.fullmatch(r"[a-zA-Z0-9_-]+", account):
         raise ValueError("Invalid account folder name")
+    if platform not in PLATFORMS:
+        raise ValueError(f"Unsupported platform: {platform}")
+    # Account entries may still carry retired platform keys; only the YouTube entry is read.
     target = config["accounts"][account][platform]
     if not require_identity:
         return config, target
-    if platform == "youtube":
-        if not re.fullmatch(r"UC[\w-]{22}", target["channel_id"]):
-            raise ValueError("Configure an exact YouTube channel ID")
-    elif not re.fullmatch(r"[\w.]+", target["handle"].lstrip("@")):
-        raise ValueError("Configure a valid handle")
+    if not re.fullmatch(r"UC[\w-]{22}", target["channel_id"]):
+        raise ValueError("Configure an exact YouTube channel ID")
     return config, target
 
 
@@ -526,7 +330,7 @@ def execute(args, config, target, state, root, db, daily, spacing):
     if args.action == "record-posted":
         if len(clips) != 1 or not args.clip_id:
             raise ValueError("Supply --clip-id for the already-posted clip")
-        if args.url and urlsplit(args.url).hostname not in {"youtube.com", "www.youtube.com", "youtu.be", "www.tiktok.com", "www.instagram.com"}:
+        if args.url and urlsplit(args.url).hostname not in {"youtube.com", "www.youtube.com", "youtu.be"}:
             raise ValueError("Supply a platform video URL")
         clip = clips[0]
         if not exists(db, platform, account, clip):
@@ -539,8 +343,6 @@ def execute(args, config, target, state, root, db, daily, spacing):
                               "description": clip.description, "destination": target,
                               "already_tracked": exists(db, platform, account, clip)}, ensure_ascii=False))
         return 0
-    if args.action == "run" and platform != "youtube" and not args.publish:
-        raise ValueError("Use preview first, then run --publish for TikTok/Instagram")
     if args.action == 'run':
         blocked = account_block(db, platform, account, target)
         if blocked:
@@ -574,17 +376,6 @@ def execute(args, config, target, state, root, db, daily, spacing):
                 try:
                     result = ADAPTERS[platform](page, clip, args.publish)
                 except Exception as exc:
-                    if isinstance(exc, InstagramRestricted):
-                        set_account_block(db, platform, account, target, str(exc))
-                        print(str(exc), flush=True)
-                    elif platform == 'instagram':
-                        try:
-                            assert_instagram_available(page)
-                        except InstagramRestricted as restriction:
-                            set_account_block(db, platform, account, target, str(restriction))
-                            print(str(restriction), flush=True)
-                        except Exception:
-                            pass
                     finish(db, platform, account, clip, "held", detail=f"{type(exc).__name__}: inspect site before retrying")
                     print("Stopped. Upload held for manual inspection; it will not be retried automatically.")
                     return 1

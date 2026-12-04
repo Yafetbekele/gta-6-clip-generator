@@ -21,7 +21,6 @@ from gta_clips.db import connect
 from gta_clips.download import ffmpeg_binary
 from gta_clips.editing import render, video_duration
 from gta_clips.highlights import Moment
-from gta_clips.upload.instagram import window
 from gta_clips.view_model import TARGET_AGE, cut_results, retention_results, trim_results
 
 
@@ -120,12 +119,6 @@ class RenderTest(unittest.TestCase):
             render(source, work, plain, Moment(0, 10, 1), "test", EditingConfig("fit", "base", {}), transcriber,
                    {}, hook_text="")
             self.assertAlmostEqual(video_duration(plain), 10, delta=0.1)
-
-
-class InstagramCutTest(unittest.TestCase):
-    def test_the_30_second_cut_follows_the_burst_in_a_trimmed_clip(self):
-        # A 60 s window, burst 30 s in, with 8 s cut before the burst: the video is 52 s long.
-        self.assertEqual(window(60 - 8, 30 - 8), (2.0, 30.0))
 
 
 class ReportTest(unittest.TestCase):

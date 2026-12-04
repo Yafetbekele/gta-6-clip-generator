@@ -16,7 +16,7 @@ import requests
 
 from .config import Config
 from .db import connect
-from .oauth import INSTAGRAM_GRAPH, access_token, instagram_version
+from .oauth import access_token
 
 YOUTUBE_VIDEOS = "https://www.googleapis.com/youtube/v3/videos"
 YOUTUBE_ANALYTICS = "https://youtubeanalytics.googleapis.com/v2/reports"
@@ -27,8 +27,6 @@ SETTLED_SECONDS = 60 * 86400
 
 PATTERNS = {
     "youtube": re.compile(r"(?:youtube\.com/(?:shorts/|watch\?v=)|youtu\.be/)([\w-]{6,})"),
-    "tiktok": re.compile(r"tiktok\.com/@[\w.]+/video/(\d+)"),
-    "instagram": re.compile(r"instagram\.com/(?:[\w.]+/)?(?:reel|reels|p)/([\w-]+)"),
 }
 
 
@@ -44,7 +42,7 @@ def parse_url(url: str) -> tuple[str, str] | None:
 def record(config: Config, url: str, clip_id: str, source: str = "manual") -> tuple[str, str]:
     parsed = parse_url(url)
     if parsed is None:
-        raise ValueError("Give a YouTube, TikTok or Instagram post link")
+        raise ValueError("Give a YouTube post link")
     with connect(config.paths.database) as db:
         clip = db.execute("SELECT account FROM clips WHERE id=?", (clip_id,)).fetchone()
         if clip is None:
@@ -56,75 +54,13 @@ def record(config: Config, url: str, clip_id: str, source: str = "manual") -> tu
     return parsed
 
 
-SHORTCODE = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
-# Instagram media ids start with milliseconds since this moment.
-INSTAGRAM_EPOCH_MS = 1314220021721
-# A post and the uploader's record of finishing it must be this close to be matched.
-MATCH_SECONDS = 180
-
-
-def posted_at(platform: str, video_id: str) -> float | None:
-    """When a TikTok or Instagram post was published, read from its id; None if unknown."""
-    try:
-        if platform == "tiktok" and video_id.isdecimal():
-            return float(int(video_id) >> 32)
-        if platform == "instagram" and video_id and all(ch in SHORTCODE for ch in video_id):
-            number = 0
-            for ch in video_id:
-                number = number * 64 + SHORTCODE.index(ch)
-            return ((number >> 23) + INSTAGRAM_EPOCH_MS) / 1000
-    except ValueError:
-        pass
-    return None
-
-
-def match_by_time(config: Config) -> int:
-    """Give unmatched TikTok and Instagram posts their clip, from the uploader's finish time.
-
-    A post is matched only when exactly one uploader record on the same platform and account
-    finished within MATCH_SECONDS of the post's own timestamp, and that clip has no post there yet.
-    """
-    ledger = config.paths.data_dir / "browser-upload" / "posts.sqlite3"
-    if not ledger.is_file():
-        return 0
-    source = sqlite3.connect(f"file:{ledger.as_posix()}?mode=ro", uri=True)
-    try:
-        finished = source.execute("""SELECT platform, account, clip_id, finished FROM posts
-                                     WHERE state='posted' AND finished IS NOT NULL""").fetchall()
-    finally:
-        source.close()
-    matched = 0
-    with connect(config.paths.database) as db:
-        taken = {(row[0], row[1]) for row in db.execute("SELECT platform, clip_id FROM posts WHERE clip_id IS NOT NULL")}
-        known = {row[0] for row in db.execute("SELECT id FROM clips")}
-        for post in db.execute("""SELECT platform, video_id, account FROM posts WHERE clip_id IS NULL
-                                  AND platform IN ('tiktok', 'instagram')""").fetchall():
-            when = posted_at(post["platform"], post["video_id"])
-            if when is None:
-                continue
-            near = [row for row in finished if row[0] == post["platform"] and row[1] == post["account"]
-                    and abs(row[3] - when) <= MATCH_SECONDS and (row[0], row[2]) not in taken and row[2] in known]
-            if len(near) == 1:
-                db.execute("UPDATE posts SET clip_id=? WHERE platform=? AND video_id=? AND clip_id IS NULL",
-                           (near[0][2], post["platform"], post["video_id"]))
-                taken.add((post["platform"], near[0][2]))
-                matched += 1
-        # The id's own time is the publish time; fill it in where the collector left it out.
-        for platform, video_id in db.execute("""SELECT DISTINCT platform, video_id FROM post_stats
-                                               WHERE published IS NULL AND platform IN ('tiktok', 'instagram')""").fetchall():
-            when = posted_at(platform, video_id)
-            if when is not None:
-                db.execute("UPDATE post_stats SET published=? WHERE platform=? AND video_id=? AND published IS NULL",
-                           (when, platform, video_id))
-    return matched
-
-
 def sync(config: Config) -> int:
     """Copy posts the publisher and the browser uploader know about into ``posts``."""
     found = []
     with connect(config.paths.database) as db:
         for row in db.execute("""SELECT u.clip_id, u.platform, u.remote_id, c.account FROM uploads u
-                                 JOIN clips c ON c.id = u.clip_id WHERE u.remote_id IS NOT NULL"""):
+                                 JOIN clips c ON c.id = u.clip_id
+                                 WHERE u.remote_id IS NOT NULL AND u.platform IN ('youtube')"""):
             found.append((row["platform"], row["remote_id"], row["clip_id"], row["account"], "", "publisher"))
     ledger = config.paths.data_dir / "browser-upload" / "posts.sqlite3"
     if ledger.is_file():
@@ -240,88 +176,6 @@ def fetch_youtube(config: Config, now: float | None = None) -> dict:
                             entry.get("avg_view_percent"), entry.get("subscribers_gained"),
                             entry["age_restricted"], entry["blocked_countries"]))
                 result["fetched"] += 1
-    return result
-
-
-# Meta keeps no insights for media posted before the account became a professional account.
-PRE_CONVERSION = 2108006
-
-
-def _instagram_get(url: str, token: str, params: dict) -> requests.Response:
-    return requests.get(url, params=params, headers={"Authorization": f"Bearer {token}"}, timeout=30)
-
-
-def fetch_instagram(config: Config, now: float | None = None) -> dict:
-    """Views, reach, likes, comments, shares and saves for each Reel of every account with an API login.
-
-    Media is matched to ``posts`` by its media id (posts made by the publisher) or by the shortcode
-    in its permalink (posts recorded from links); Reels not yet known are added without a clip.
-    Media from before an account turned professional has no insights, so it gets no snapshot and
-    keeps the browser collector's view counts.
-    """
-    now = time.time() if now is None else now
-    result = {"fetched": 0, "missing_login": set(), "no_insights": 0}
-    try:
-        base = f"{INSTAGRAM_GRAPH}/{instagram_version()}"
-    except ValueError as error:
-        logging.warning("Instagram stats skipped: %s", error)
-        return result
-    with connect(config.paths.database) as db:
-        logins = [row[0].split("@", 1)[1] for row in db.execute(
-            "SELECT platform FROM oauth WHERE platform LIKE 'instagram@%'")]
-        due = {row["video_id"]: row for row in _due(db, "instagram", now)}
-    for account in sorted(logins):
-        try:
-            token, login = access_token(config.paths.database, "instagram", account)
-        except RuntimeError:
-            result["missing_login"].add(account)
-            continue
-        media, url, params = [], f"{base}/{login['user_id']}/media", {
-            "fields": "id,permalink,timestamp,like_count,comments_count", "limit": 50}
-        for _ in range(4):
-            response = _instagram_get(url, token, params)
-            if response.status_code in (400, 401, 403) and not media:
-                result["missing_login"].add(account)
-                break
-            response.raise_for_status()
-            body = response.json()
-            media += body.get("data", [])
-            url, params = body.get("paging", {}).get("next"), {}
-            if not url:
-                break
-        for item in media:
-            parsed = parse_url(item.get("permalink", ""))
-            video_id = item["id"] if item["id"] in due else (parsed[1] if parsed else item["id"])
-            row = due.get(video_id)
-            if row is not None and ((row["fetched"] or 0) >= now - REFRESH_SECONDS
-                                    or (row["published"] and row["published"] < now - SETTLED_SECONDS)):
-                continue
-            insights = _instagram_get(f"{base}/{item['id']}/insights", token,
-                                      {"metric": "views,reach,shares,saved"})
-            if not insights.ok:
-                if insights.json().get("error", {}).get("error_subcode") != PRE_CONVERSION:
-                    logging.info("No Instagram insights for %s: HTTP %s", video_id, insights.status_code)
-                result["no_insights"] += 1
-                continue
-            numbers = {entry["name"]: entry["values"][0]["value"] for entry in insights.json().get("data", [])}
-            published = datetime.fromisoformat(item["timestamp"].replace("+0000", "+00:00")).timestamp()
-            with connect(config.paths.database) as db:
-                if row is None:
-                    db.execute("INSERT OR IGNORE INTO posts(platform, video_id, account, url, source) "
-                               "VALUES ('instagram', ?, ?, ?, 'instagram-api')",
-                               (video_id, account, item.get("permalink", "")))
-                elif item.get("permalink"):
-                    # Publisher posts have no link; the permalink lets reports join them to the
-                    # browser collector's row for the same Reel.
-                    db.execute("UPDATE posts SET url=? WHERE platform='instagram' AND video_id=? AND COALESCE(url, '')=''",
-                               (item["permalink"], video_id))
-                db.execute("""INSERT OR REPLACE INTO post_stats(platform, video_id, fetched, published, views,
-                                  likes, comments, shares)
-                              VALUES ('instagram', ?, ?, ?, ?, ?, ?, ?)""",
-                           (video_id, int(now), published, _int(numbers.get("views")),
-                            _int(item.get("like_count")), _int(item.get("comments_count")),
-                            _int(numbers.get("shares"))))
-            result["fetched"] += 1
     return result
 
 

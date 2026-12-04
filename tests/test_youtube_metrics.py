@@ -1,22 +1,18 @@
 import sqlite3
 import unittest
-from unittest.mock import MagicMock
 
-from gta_clips.browser_metrics import exact_count, video_id, store_rows, collect_rows
+from gta_clips.youtube_metrics import exact_count, match_clip, video_id, store_rows
 
 
-class BrowserMetricTests(unittest.TestCase):
-    def test_legacy_table_and_new_content_overview_navigation(self):
-        for legacy in (True, False):
-            page = MagicMock()
-            shorts = page.get_by_role.return_value
-            shorts.is_visible.return_value = legacy
-            page.locator.return_value.evaluate_all.return_value = []
-            self.assertEqual(collect_rows(page), [])
-            if legacy:
-                shorts.click.assert_called_once()
-            else:
-                page.get_by_text.return_value.first.click.assert_called_once()
+class YouTubeMetricTests(unittest.TestCase):
+    def test_clip_match_requires_full_title_source_timestamp_and_unique_candidate(self):
+        clip = {'id': 'clip', 'title': 'A moment | @streamer',
+                'description': 'Source VOD: https://www.twitch.tv/videos/123?t=42s'}
+        caption = clip['title'] + '\n' + clip['description']
+        self.assertEqual(match_clip(caption, [clip]), clip)
+        self.assertIsNone(match_clip(clip['title'], [clip]))
+        self.assertIsNone(match_clip(caption.replace('42s', '43s'), [clip]))
+        self.assertIsNone(match_clip(caption, [clip, {**clip, 'id': 'other'}]))
 
     def test_counts_preserve_unknown_and_real_zero(self):
         for text, expected in [('1,103', 1103), ('902', 902), ('0', 0), ('1.1K', None), ('—', None), ('', None), (None, None)]:

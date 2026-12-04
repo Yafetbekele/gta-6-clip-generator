@@ -411,6 +411,60 @@ async function confirmPublication(tabId,job,url) {
   return 'public content list';
 }
 
+// Read-only: the first page of the channel's Shorts list in Studio.
+async function readViews(tabId, channelId) {
+  await chrome.tabs.update(tabId,{url:'https://studio.youtube.com/channel/'+channelId+'/videos/short'});
+  await identity(tabId, channelId);
+  return await until(async()=>{
+    const [r]=await executePageScript({target:{tabId},func:()=>{
+      const rows=[...document.querySelectorAll('ytcp-video-row')];
+      if(!rows.length)return false;
+      return rows.slice(0,60).map(e=>({
+        href:e.querySelector('a#video-title')?.getAttribute('href')||undefined,
+        title:e.querySelector('a#video-title')?.getAttribute('aria-label')||undefined,
+        description:(e.querySelector('.description')?.innerText||'').slice(0,1000)||undefined,
+        views:e.querySelector('.tablecell-views')?.innerText||undefined,
+        comments:e.querySelector('.tablecell-comments')?.innerText||undefined,
+        visibility:e.querySelector('.tablecell-visibility')?.innerText||undefined
+      }));
+    }});
+    return r?.result;
+  },'Studio Shorts list',45);
+}
+
+async function reportViews(tabId, job) {
+  const rows=await readViews(tabId, job.channel_id);
+  const result=await api('/metrics',{job_id:job.id,channel_id:job.channel_id,rows});
+  await note('Read views on '+job.account+' ('+(result.saved??0)+' new numbers)');
+  return result;
+}
+
+// Read-only views refresh for a channel that has not posted recently.
+async function refreshViews(job) {
+  const {backgroundUploads = true} = await chrome.storage.local.get('backgroundUploads');
+  const initialUrl=initialUploadUrl(job);
+  let tab, attached=false;
+  try {
+    if(backgroundUploads) {
+      const win=await chrome.windows.create({url:initialUrl,type:'normal',state:'normal',focused:false});
+      tab=win?.tabs?.[0];
+      if(!tab?.id)throw new Error('Views window did not return its owned tab');
+    } else {
+      tab=await chrome.tabs.create({url:initialUrl,active:false});
+    }
+    await note('Reading views on '+job.account);
+    await chrome.debugger.attach({tabId:tab.id},'1.3'); attached=true;
+    await selectChannel(tab.id,job,initialUrl);
+    await reportViews(tab.id,job);
+  } catch(error) {
+    await api('/metrics',{job_id:job.id,channel_id:job.channel_id,failed:true,detail:String(error.message).slice(0,250)}).catch(()=>{});
+    await note(job.account+' views: '+error.message);
+  } finally {
+    if(tab) await bounded(chrome.tabs.remove(tab.id));
+    if(attached) await bounded(chrome.debugger.detach({tabId:tab.id}));
+  }
+}
+
 async function upload(job) {
   const {backgroundUploads = true} = await chrome.storage.local.get('backgroundUploads');
   const initialUrl=initialUploadUrl(job);
@@ -480,6 +534,9 @@ async function upload(job) {
     await flushResults(3);
     posted = true;
     await note('Posted on ' + job.account + ': ' + url);
+    // Same tab, same verified channel: read its Shorts list once. Never
+    // affects the recorded upload result.
+    await reportViews(tab.id, job).catch(()=>{});
   } catch (error) {
     failure = String(error.message).slice(0,250);
     if (tab && !url) url = await pageAction(tab.id,'videoLink').catch(() => '') || '';
@@ -539,7 +596,8 @@ async function tick() {
       await note('Interrupted upload: inspect its tab before resuming');return;
     }
     const {job,reason} = await api('/next',{});
-    if (job) await upload(job);
+    if (job?.kind === 'metrics') await refreshViews(job);
+    else if (job) await upload(job);
     else await note(reason);
   } catch(error) { await note(error.message); }
   finally { if (runId === mine) running = false; }  // A stale attempt waking late never clears a newer one.

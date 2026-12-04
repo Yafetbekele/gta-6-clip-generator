@@ -30,7 +30,8 @@ def write_file(path, value):
     temporary.replace(path)
 
 
-PLATFORM_NAMES = {'youtube': 'YouTube', 'instagram': 'Instagram', 'tiktok': 'TikTok'}
+# Only these platforms are shown. Rows kept from retired platforms stay in the JSON downloads.
+PLATFORM_NAMES = {'youtube': 'YouTube'}
 
 
 def banned_platforms(options):
@@ -52,52 +53,9 @@ def banned_platforms(options):
     return banned
 
 
-def post_handle(url):
-    """The account handle in an Instagram or TikTok post link, or None."""
-    import re
-    match = re.search(r'(?:instagram\.com|tiktok\.com)/@?([\w.]+)/(?:reel|reels|p|video)/', url or '')
-    return match.group(1).lower() if match else None
-
-
 def row_is_banned(row, banned):
     account, platform = row.get('account'), row.get('platform')
     return (account, platform) in banned or (account, platform, row.get('handle')) in banned
-
-
-def reel_code(url):
-    """The shortcode in an Instagram post link, or None."""
-    import re
-    match = re.search(r'instagram\.com/(?:[\w.]+/)?(?:reel|reels|p)/([\w-]+)', url or '')
-    return match.group(1) if match else None
-
-
-def merge_same_reel(rows):
-    """One row per Instagram Reel when the publisher and the browser collector both recorded it.
-
-    The row with a clip (the publisher's) is kept; it takes the newer numbers of the two.
-    """
-    groups = {}
-    for row in rows:
-        row = {**row, 'handle': row.get('handle') or post_handle(row.get('url'))}
-        code = reel_code(row.get('url')) if row.get('platform') == 'instagram' else None
-        groups.setdefault(code or id(row), []).append(row)
-    merged = []
-    for group in groups.values():
-        if len(group) == 1:
-            merged.append(group[0])
-            continue
-        keep = dict(max(group, key=lambda r: (r.get('clip_id') is not None, r.get('likes') is not None)))
-        newest = max(group, key=lambda r: r.get('fetched') or 0)
-        for key in ('views', 'likes', 'comments', 'shares'):
-            if newest.get(key) is not None and (newest.get('fetched') or 0) >= (keep.get('fetched') or 0):
-                keep[key] = newest[key]
-            elif keep.get(key) is None:
-                keep[key] = next((r[key] for r in group if r.get(key) is not None), None)
-        keep['fetched'] = newest.get('fetched')
-        # The publisher's link has no handle; the collector's says which account the Reel was on.
-        keep['handle'] = next((r['handle'] for r in group if r.get('handle')), None)
-        merged.append(keep)
-    return merged
 
 
 def cell(value):
@@ -115,8 +73,7 @@ def sort_value(value):
 def link(url):
     from urllib.parse import urlsplit
     host = urlsplit(url or '').hostname or ''
-    allowed = host in ('youtube.com', 'www.youtube.com', 'youtu.be', 'tiktok.com', 'www.tiktok.com',
-                       'instagram.com', 'www.instagram.com')
+    allowed = host in ('youtube.com', 'www.youtube.com', 'youtu.be')
     return (f'<a href="{escape(url, quote=True)}" target="_blank" rel="noopener">Open</a>'
             if allowed and url.startswith('https://') else '<span class="muted">No link</span>')
 
@@ -194,8 +151,12 @@ document.querySelectorAll('.filters').forEach(bar => bar.addEventListener('click
 def render_page(merged, attempts, checks, banned, titles, counts):
     """The overview page: totals, one row per channel, then every post with the most viewed first.
 
-    Posts on banned accounts are left off the page entirely; the JSON downloads still have them.
+    Posts on banned accounts, and on platforms no longer supported, are left off the page
+    entirely; the JSON downloads still have them.
     """
+    merged = [row for row in merged if row.get('platform') in PLATFORM_NAMES]
+    attempts = [row for row in attempts if row.get('platform') in PLATFORM_NAMES]
+    checks = [row for row in checks if row.get('platform') in PLATFORM_NAMES]
     hidden = sum(1 for row in merged if row_is_banned(row, banned))
     merged = live = [row for row in merged if not row_is_banned(row, banned)]
     channels = {}
@@ -247,7 +208,7 @@ def render_page(merged, attempts, checks, banned, titles, counts):
         f'<tr><td>{cell(row.get("account"))}</td><td>{PLATFORM_NAMES.get(row.get("platform"), cell(row.get("platform")))}</td>'
         f'<td>{cell(row.get("clip_id"))}</td><td>{cell(row.get("state"))}</td><td>{link(row.get("url"))}</td></tr>'
         for row in attempts
-        if not row_is_banned({**row, 'handle': post_handle(row.get('url'))}, banned))
+        if not row_is_banned(row, banned))
     platforms = [p for p in PLATFORM_NAMES if any(row.get('platform') == p for row in merged)]
     filters = '<button data-platform="all" aria-pressed="true">All</button>' + ''.join(
         f'<button data-platform="{p}" aria-pressed="false">{PLATFORM_NAMES[p]}</button>' for p in platforms)
@@ -319,7 +280,6 @@ def export_tracking(settings):
         merged = [{**post, **latest.get((post['platform'], post['video_id']), {}),
                    'privacy': observed.get((post['platform'], post['video_id']), {}).get('privacy'),
                    'post_status': observed.get((post['platform'], post['video_id']), {}).get('status')} for post in posts]
-        merged = merge_same_reel(merged)
         for name, rows in [('posts', merged), ('view-history', history), ('clip-features', features), ('upload-history', attempts)]:
             write_file(folder / (name + '.json'), json.dumps(rows, indent=2, ensure_ascii=False))
         write_file(folder / 'collection-status.json', json.dumps(checks, indent=2))

@@ -14,27 +14,31 @@ class StatusTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             path = root / 'settings.json'
-            config = {'state_dir': 'state', 'accounts': {'gta6-1': {'instagram': {
-                'handle': 'example', 'auto_post': True}}}}
+            channel = 'UC' + 'a' * 22
+            target = {'channel_id': channel, 'auto_post': True}
+            # Entries left over for retired platforms are not listed.
+            config = {'state_dir': 'state', 'accounts': {'gta6-1': {
+                'youtube': dict(target), 'instagram': {'handle': 'old', 'auto_post': True}}}}
             path.write_text(json.dumps(config))
             db = ledger(root / 'state' / 'posts.sqlite3')
             try:
+                self.assertEqual([r['platform'] for r in account_status(path)], ['youtube'])
                 self.assertEqual(account_status(path)[0]['login'], 'Not checked')
                 with patch('gta_clips.browser_upload.verify_account'):
-                    verify_saved_account(None, 'instagram', 'gta6-1', {'handle': 'example'}, db)
+                    verify_saved_account(None, 'youtube', 'gta6-1', target, db)
                 with db:
                     for index, state in enumerate(('posted', 'under_review', 'held')):
                         db.execute('INSERT INTO posts VALUES (?,?,?,?,?,?,NULL,?,?)',
-                                   ('instagram', 'gta6-1', str(index), str(index), state, 1, '', ''))
+                                   ('youtube', 'gta6-1', str(index), str(index), state, 1, '', ''))
                 row = account_status(path)[0]
                 self.assertTrue(row['enabled'])
                 self.assertTrue(row['login'].startswith('Verified '))
                 self.assertEqual((row['posted'], row['under_review']), (1, 1))
                 with patch('gta_clips.browser_upload.verify_account', side_effect=RuntimeError('wrong account')):
                     with self.assertRaises(RuntimeError):
-                        verify_saved_account(None, 'instagram', 'gta6-1', {'handle': 'example'}, db)
+                        verify_saved_account(None, 'youtube', 'gta6-1', target, db)
                 self.assertTrue(account_status(path)[0]['login'].startswith('Check failed '))
-                config['accounts']['gta6-1']['instagram']['handle'] = 'new_identity'
+                config['accounts']['gta6-1']['youtube']['channel_id'] = 'UC' + 'b' * 22
                 path.write_text(json.dumps(config))
                 self.assertEqual(account_status(path)[0]['login'], 'Recheck: identity changed')
             finally:

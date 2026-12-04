@@ -35,7 +35,7 @@ class ExportTest(unittest.TestCase):
         base = load_config(ROOT / "config.example.toml")
         self.config = replace(base, paths=PathsConfig(Path(folder.name)),
                               accounts=(AccountConfig("gta6-1", "Grand Theft Auto VI", label="GTA 6", youtube="GTA 6 Clips",
-                                                      tiktok="gta_clips", email="clips@example.com"),
+                                                      email="clips@example.com"),
                                         AccountConfig("irl-en", "Just Chatting", "en")))
         self.now = datetime(2026, 11, 19, 23, 0).timestamp()
         with connect(self.config.paths.database) as db:
@@ -81,9 +81,8 @@ class ExportTest(unittest.TestCase):
         folder = self.config.paths.data_dir / FOLDER / "2026-11-19" / "gta6-1"
         self.assertEqual({path.parent for path in added}, {folder})
         note = next(path for path in added if "Title loved" in path.name).with_suffix(".txt").read_text(encoding="utf-8")
-        self.assertIn("Channel: GTA 6 (gta6-1)\nPost to:\n  YouTube: GTA 6 Clips\n  TikTok: gta_clips\n"
+        self.assertIn("Channel: GTA 6 (gta6-1)\nPost to:\n  YouTube: GTA 6 Clips\n"
                       "Sign-in email: clips@example.com\n\n", note)
-        self.assertNotIn("Instagram", note)
         self.assertIn("#gta6", note)
         self.assertTrue((self.config.paths.data_dir / "clips/gta6-1/loved.mp4").is_file())  # copied, not moved
 
@@ -128,9 +127,11 @@ class ExportTest(unittest.TestCase):
                 db.execute("""INSERT INTO post_stats(platform, video_id, fetched, published, views)
                               VALUES ('youtube', ?, ?, ?, ?)""",
                            (f"vid{index:05d}", fetched, fetched - 25 * 3600, 100 * (index + 1)))
-            # The same clip on TikTok, where nothing gets views, must not teach the model anything.
-            record(self.config, f"https://www.tiktok.com/@gta_clips/video/{7710000000000000000 + index}", clip_id)
+            # Rows kept from a retired platform (TikTok) must not teach the model anything.
             with connect(self.config.paths.database) as db:
+                db.execute("""INSERT INTO posts(platform, video_id, clip_id, account, url, source)
+                              VALUES ('tiktok', ?, ?, 'gta6-1', '', 'manual')""",
+                           (str(7710000000000000000 + index), clip_id))
                 db.execute("""INSERT INTO post_stats(platform, video_id, fetched, published, views)
                               VALUES ('tiktok', ?, ?, ?, 0)""",
                            (str(7710000000000000000 + index), fetched, fetched - 25 * 3600))
@@ -186,18 +187,9 @@ class PostLinkTest(unittest.TestCase):
     def test_links_are_parsed(self):
         self.assertEqual(parse_url("https://www.youtube.com/shorts/AbC_123-xy"), ("youtube", "AbC_123-xy"))
         self.assertEqual(parse_url("https://youtu.be/AbC_123-xy"), ("youtube", "AbC_123-xy"))
-        self.assertEqual(parse_url("https://www.tiktok.com/@gta_clips/video/7311111111111"), ("tiktok", "7311111111111"))
-        self.assertEqual(parse_url("https://www.instagram.com/reel/C9xYz/"), ("instagram", "C9xYz"))
+        # Links to retired platforms are no longer recorded.
+        self.assertIsNone(parse_url("https://www.tiktok.com/@gta_clips/video/7311111111111"))
         self.assertIsNone(parse_url("https://example.com/video/1"))
-
-
-class PostTimeTest(unittest.TestCase):
-    def test_publish_time_is_read_from_post_ids(self):
-        from gta_clips.post_stats import posted_at
-        self.assertEqual(posted_at("tiktok", "7710089425287499030"), 1795145083.0)
-        self.assertAlmostEqual(posted_at("instagram", "Df8zS4RIuk_"), 1795149034.491, places=2)
-        self.assertIsNone(posted_at("instagram", "bad code!"))
-        self.assertIsNone(posted_at("youtube", "hWMhn5jvMjw"))
 
 
 class ViewsAtTest(unittest.TestCase):
@@ -228,38 +220,3 @@ class AudioParseTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-
-
-class InstagramQueueTest(ExportTest):
-    """Ready picks count as Instagram approval for accounts that post there by API."""
-
-    def _config(self, limit=3):
-        schedule = dict(self.config.schedule)
-        schedule["instagram"] = replace(schedule["instagram"], daily_limit=limit)
-        return replace(self.config, schedule=schedule,
-                       runtime=replace(self.config.runtime, ready_per_day=10))
-
-    def _uploads(self):
-        with connect(self.config.paths.database) as db:
-            return [tuple(row) for row in db.execute(
-                "SELECT u.clip_id, c.state FROM uploads u JOIN clips c ON c.id = u.clip_id WHERE u.platform='instagram'")]
-
-    def test_one_waiting_clip_per_api_account(self):
-        for name in ("a", "b"):
-            self._clip(name, account="irl-en")
-        self._clip("gta", account="gta6-1")
-        with connect(self.config.paths.database) as db:
-            db.execute("INSERT INTO oauth(platform, token) VALUES ('instagram@irl-en', '{}')")
-        export_due(self._config(), self.now)
-        uploads = self._uploads()
-        # Only irl-en has an API login, and only one of its clips waits at a time.
-        self.assertEqual(len(uploads), 1)
-        self.assertIn(uploads[0][0], ("a", "b"))
-        self.assertEqual(uploads[0][1], "approved")
-
-    def test_nothing_queued_when_instagram_is_off(self):
-        self._clip("a", account="irl-en")
-        with connect(self.config.paths.database) as db:
-            db.execute("INSERT INTO oauth(platform, token) VALUES ('instagram@irl-en', '{}')")
-        export_due(self._config(limit=0), self.now)
-        self.assertEqual(self._uploads(), [])

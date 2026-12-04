@@ -3,7 +3,7 @@ import json
 import time
 from datetime import datetime
 
-from .browser_upload import ledger, account_block
+from .browser_upload import PLATFORMS, ledger, account_block
 from .browser_schedule import readiness
 
 
@@ -16,6 +16,8 @@ def account_status(path):
         names = sorted(config['accounts'], key=lambda n: (0, n) if n.startswith('gta6-') else (1, n))
         for account in names:
             for platform, target in config['accounts'][account].items():
+                if platform not in PLATFORMS:
+                    continue  # Entries for retired platforms may remain in the settings file.
                 identity = target.get('channel_id' if platform == 'youtube' else 'handle', '').lstrip('@').lower()
                 check = db.execute('SELECT * FROM login_checks WHERE account=? AND platform=?', (account, platform)).fetchone()
                 login = 'Not checked'
