@@ -51,10 +51,14 @@ class Clip:
     description: str
 
 
-def iter_scan(root: Path, account: str, *, skip_ids=None, only_id=None):
-    """Read only explicitly delimited public metadata; never upload sign-in notes."""
+def iter_scan(root: Path, account: str, *, skip_ids=None, only_id=None, newest_first=False):
+    """Read only explicitly delimited public metadata; never upload sign-in notes.
+
+    Ready paths are <YYYY-MM-DD>/<account>/<HHMM-NN title>.mp4, so reverse path
+    order visits the most recent day and time first.
+    """
     seen = set()
-    for file in sorted(root.rglob("*.mp4")):
+    for file in sorted(root.rglob("*.mp4"), reverse=newest_first):
         if file.parent.name != account:
             continue
         note = file.with_suffix(".txt").read_text(encoding="utf-8-sig")

@@ -191,6 +191,14 @@ class QueueTests(unittest.TestCase):
             self.event(job,'start')
             self.assertEqual(digest.call_count,1)
 
+    def test_newest_ready_clip_is_offered_first(self):
+        older=self.root/'ready/2026-11-26/first'; older.mkdir(parents=True)
+        (older/'2300 old.mp4').write_bytes(b'older day')
+        (older/'2300 old.txt').write_text(NOTE.replace('clip-1','yesterday'))
+        later=self.video.with_name('2359 latest.mp4'); later.write_bytes(b'latest')
+        later.with_suffix('.txt').write_text(NOTE.replace('clip-1','latest'))
+        self.assertEqual(self.job()['clip_id'],'latest')
+
     def test_disabled_account_and_daily_limits_and_spacing(self):
         self.cfg['accounts']['first']['youtube']['auto_post']=False;self.write_config()
         self.assertIsNone(self.job())

@@ -201,7 +201,8 @@ class Queue:
             for _, account, target in sorted(candidates, key=lambda r: (r[0], r[1])):
                 tracked = {r[0] for r in db.execute("SELECT clip_id FROM posts WHERE platform='youtube' AND account=?",(account,))}
                 try:
-                    clip = next((c for c in iter_scan(root, account, skip_ids=tracked)
+                    # Freshest clip first: today's moments before older leftovers.
+                    clip = next((c for c in iter_scan(root, account, skip_ids=tracked, newest_first=True)
                                  if c.file.is_relative_to(root) and not exists(db, "youtube", account, c)), None)
                 except (ValueError, OSError) as exc:
                     # One bad ready file pauses only its own account, visibly, until fixed.
