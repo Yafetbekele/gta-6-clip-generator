@@ -109,6 +109,15 @@ async function clickFrom(tabId, func, args=[]) {
   return await trustedClick(tabId,r?.result);
 }
 
+// Chrome reports a covered, unfocused window as hidden, and YouTube then never
+// draws its account button. DevTools focus emulation treats only this owned
+// tab as focused; the user's real window focus is not touched.
+async function attachOwned(tabId) {
+  await chrome.debugger.attach({tabId},'1.3');
+  try {await bounded(chrome.debugger.sendCommand({tabId},'Emulation.setFocusEmulationEnabled',{enabled:true}),5000);}
+  catch {}
+}
+
 async function focusEditor(tabId,label) {
   const target={tabId};
   const selected=await chrome.debugger.sendCommand(target,'Runtime.evaluate',{
@@ -473,7 +482,7 @@ async function refreshViews(job) {
       tab=await chrome.tabs.create({url:initialUrl,active:false});
     }
     await note('Reading views on '+job.account);
-    await chrome.debugger.attach({tabId:tab.id},'1.3'); attached=true;
+    await attachOwned(tab.id); attached=true;
     await selectChannel(tab.id,job,initialUrl);
     await reportViews(tab.id,job);
   } catch(error) {
@@ -505,7 +514,7 @@ async function upload(job) {
     await chrome.storage.local.set({activeJob: job.id, activeTab: tab.id});
     await note('Preparing upload on ' + job.account + (backgroundUploads ? ' in an unfocused window' : ''));
     // Active debugger sessions keep the service worker alive through long uploads.
-    await chrome.debugger.attach({tabId:tab.id}, '1.3'); attached = true;
+    await attachOwned(tab.id); attached = true;
     heartbeat = setInterval(() => api('/event', {job_id:job.id,event:'heartbeat'}).catch(() => {}), 20000);
     await selectChannel(tab.id,job,initialUrl);
     // The owned tab opens the dashboard, which has a direct Upload videos
