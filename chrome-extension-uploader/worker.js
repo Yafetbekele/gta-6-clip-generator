@@ -4,6 +4,8 @@ const BASE = 'http://127.0.0.1:18761';
 const ACCOUNT_PAGE = 'https://www.youtube.com/account';
 let running = false;
 let runningSince = 0, runId = 0;
+// What the last title/description attempt saw, for the failure message only.
+let lastEdit = '';
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 // Cleanup calls into Chrome can occasionally never settle. Give up waiting on
 // them after a bound; the tab/debugger is ours alone and nothing is retried.
@@ -200,7 +202,8 @@ async function pageAction(tabId, action, value, world) {
         return Object.entries(value).every(([label,expected])=>{
           const fields=[...document.querySelectorAll('[contenteditable="true"][role="textbox"],input,textarea')]
             .filter(el=>visible(el)&&el.getAttribute('aria-label')===label);
-          return fields.length===1&&(fields[0].isContentEditable?fields[0].textContent:fields[0].value).trim()===expected.trim();
+          const norm=s=>(s||'').replace(/[\u200b-\u200d\ufeff]/g,'').replace(/\s+/g,' ').trim();
+          return fields.length===1&&norm(fields[0].isContentEditable?fields[0].textContent:fields[0].value)===norm(expected);
         });
       }
       if (action === 'videoLink') return document.querySelector('a#video-link')?.href || '';
@@ -214,14 +217,14 @@ async function pageAction(tabId, action, value, world) {
           if(!id||!/^[\w-]+$/.test(id))return false;
         } catch{return false;}
         const title=value.title.replace(/\s+/g,' ').trim();
-        return [...document.querySelectorAll('a')].some(a=>{
-          if(!visible(a)||text(a)!==title)return false;
+        // Studio's Shorts list: one row per video, the exact title link to
+        // /video/<id>/edit, and a separate visibility column.
+        return [...document.querySelectorAll('ytcp-video-row')].some(row=>{
+          const a=row.querySelector('a#video-title');
+          if(!a||!visible(a)||text(a)!==title)return false;
           const link=new URL(a.href,location.href);
           if(link.origin!==location.origin||link.pathname!=='/video/'+id+'/edit')return false;
-          const label=(a.getAttribute('aria-label')||'').replace(/\s+/g,' ').trim();
-          if(!label.startsWith(title+', '))return false;
-          const metadata=label.slice(title.length+2);
-          return /(?:^|,\s*)Public(?:,|$)/.test(metadata)&&!/(?:^|,\s*)(?:Private|Unlisted|Draft)(?:,|$)/.test(metadata);
+          return text(row.querySelector('.tablecell-visibility')||document.createElement('i'))==='Public';
         });
       }
       if (action === 'published') {
@@ -244,17 +247,33 @@ async function pageAction(tabId, action, value, world) {
     // A background-tab coordinate click can miss the editor while still
     // returning successfully. Focus the exact DOM node and verify it before
     // Ctrl+A, so keyboard input cannot act on the page or another editor.
-    if(!await focusEditor(tabId,response.edit.label))return false;
+    if(!await focusEditor(tabId,response.edit.label)){lastEdit='editor not focused';return false;}
     await chrome.debugger.sendCommand({tabId},'Input.dispatchKeyEvent',{type:'keyDown',key:'a',code:'KeyA',windowsVirtualKeyCode:65,modifiers:2});
     await chrome.debugger.sendCommand({tabId},'Input.dispatchKeyEvent',{type:'keyUp',key:'a',code:'KeyA',windowsVirtualKeyCode:65,modifiers:2});
     await chrome.debugger.sendCommand({tabId},'Input.insertText',{text:response.edit.text});
     const [read]=await executePageScript({target:{tabId},args:[response.edit.label,response.edit.text],func:(label,expected)=>{
+      const norm=s=>(s||'').replace(/[\u200b-\u200d\ufeff]/g,'').replace(/\s+/g,' ').trim();
       const fields=[...document.querySelectorAll('[contenteditable="true"][role="textbox"],input,textarea')].filter(e=>e.getClientRects().length&&e.getAttribute('aria-label')===label);
-      return fields.length===1&&(fields[0].isContentEditable?fields[0].textContent:fields[0].value).trim()===expected.trim();
+      if(fields.length!==1)return {ok:false,diag:'editors:'+fields.length};
+      const f=fields[0],got=norm(f.isContentEditable?f.textContent:f.value),want=norm(expected);
+      if(got===want)return {ok:true};
+      let i=0;while(i<got.length&&got[i]===want[i])i++;
+      return {ok:false,diag:'read '+got.length+'/'+want.length+' chars, differs at '+i+': '+JSON.stringify(got.slice(i,i+24))+
+        ' tags:'+f.querySelectorAll('*').length+' focus:'+(document.activeElement===f)+' '+document.visibilityState+(document.hasFocus()?'+focus':'')};
     }});
-    return !!read?.result;
+    const outcome=read?.result;
+    if(outcome?.ok)return true;
+    lastEdit=outcome?.diag||'no readback';
+    return false;
   }
   return response;
+}
+
+// Same exact-editor fill; a failure says what the editor last held.
+async function fillField(tabId,label,text,step,seconds) {
+  lastEdit='';
+  try {return await until(()=>pageAction(tabId,'fill',{label,text}),step,seconds);}
+  catch(error) {throw new Error((error.message+(lastEdit?' | '+lastEdit:'')).slice(0,250));}
 }
 
 async function until(task, label, seconds=60) {
@@ -404,7 +423,8 @@ async function confirmPublication(tabId,job,url) {
   }
   // The new Studio dialog is not consistently readable. Verify the exact
   // uploaded video in its owner's content list instead of publishing again.
-  await chrome.tabs.update(tabId,{url:'https://studio.youtube.com/channel/'+job.channel_id+'/content'});
+  // Shorts are listed only on the Shorts tab; /content opens the Videos tab.
+  await chrome.tabs.update(tabId,{url:'https://studio.youtube.com/channel/'+job.channel_id+'/videos/short'});
   await identity(tabId,job.channel_id);
   await until(()=>pageAction(tabId,'contentPublished',{channel_id:job.channel_id,title:job.title,url}),
     'public video in the correct channel content list',90);
@@ -505,8 +525,8 @@ async function upload(job) {
     const node = await chrome.debugger.sendCommand({tabId:tab.id},'DOM.querySelector',{nodeId:doc.root.nodeId,selector:'input[type="file"]'});
     if (!node.nodeId) throw new Error('Studio file input missing');
     await chrome.debugger.sendCommand({tabId:tab.id},'DOM.setFileInputFiles',{nodeId:node.nodeId,files:[job.file]});
-    await until(() => pageAction(tab.id,'fill',{label:'Add a title that describes your video (type @ to mention a channel)',text:job.title}),'title',120);
-    await until(() => pageAction(tab.id,'fill',{label:'Tell viewers about your video (type @ to mention a channel)',text:job.description}),'description');
+    await fillField(tab.id,'Add a title that describes your video (type @ to mention a channel)',job.title,'title',120);
+    await fillField(tab.id,'Tell viewers about your video (type @ to mention a channel)',job.description,'description',60);
     await until(async()=>{
       if(await pageAction(tab.id,'audienceSelected'))return true;
       await pageAction(tab.id,'click',["No, it's not made for kids"]);
