@@ -3,7 +3,12 @@
 const BASE = 'http://127.0.0.1:18761';
 const ACCOUNT_PAGE = 'https://www.youtube.com/account';
 let running = false;
+let runningSince = 0, runId = 0;
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+// Cleanup calls into Chrome can occasionally never settle. Give up waiting on
+// them after a bound; the tab/debugger is ours alone and nothing is retried.
+const bounded = (promise, ms=15000) => Promise.race([Promise.resolve(promise).catch(()=>{}), pause(ms)]);
+const STUCK_AFTER_MS = 10*60*1000;
 
 async function api(path, data) {
   const {token} = await chrome.storage.local.get('token');
@@ -480,18 +485,29 @@ async function upload(job) {
       // Closing/detaching releases MV3's keepalive and may terminate the worker.
       // Persist terminal state first, so the next alarm cannot inherit a busy flag.
       await chrome.storage.local.remove(['activeJob','activeTab']);
-      if (tab) await chrome.tabs.remove(tab.id).catch(()=>{});
-      if (attached) await chrome.debugger.detach({tabId:tab.id}).catch(()=>{});
+      if (tab) await bounded(chrome.tabs.remove(tab.id));
+      if (attached) await bounded(chrome.debugger.detach({tabId:tab.id}));
     }
   }
 }
 
 async function tick() {
-  if (running) return;
-  const {enabled, activeJob} = await chrome.storage.local.get(['enabled','activeJob']);
-  if (!enabled) return;
-  running = true;
+  if (running) {
+    // Checked before any await, so two ticks can never both start.
+    if (Date.now()-runningSince < STUCK_AFTER_MS) return;
+    runningSince = Date.now();  // Claim the stale check; later ticks wait again.
+    // Only an attempt already marked finished (no active job) can be left
+    // behind here, e.g. stuck closing its tab. A live upload is never skipped.
+    const busy = await chrome.storage.local.get(['activeJob','probeRunning']);
+    if (busy.activeJob || busy.probeRunning) return;
+    await note('Previous attempt never finished closing its tab; continuing');
+  }
+  running = true; runningSince = Date.now();
+  const mine = ++runId;
   try {
+    const {enabled, activeJob} = await chrome.storage.local.get(['enabled','activeJob']);
+    if (!enabled) return;
+    await ensureAlarm();
     await flushResults(3);
     if(activeJob&&!await recoverFinishedJob(activeJob)) {
       await note('Interrupted upload: inspect its tab before resuming');return;
@@ -500,14 +516,15 @@ async function tick() {
     if (job) await upload(job);
     else await note(reason);
   } catch(error) { await note(error.message); }
-  finally { running = false; }
+  finally { if (runId === mine) running = false; }  // A stale attempt waking late never clears a newer one.
 }
 
 // Explicit no-file diagnostics. Never reserves a queue job or invokes upload().
 async function runWindowProbe() {
   const local = await chrome.storage.local.get(['activeJob','probeRunning']);
   if (running || local.activeJob || local.probeRunning) throw new Error('Wait for the current upload or test to finish first.');
-  running = true;
+  running = true; runningSince = Date.now();
+  const mine = ++runId;
   const results=[];
   try {
     await chrome.storage.local.set({enabled:false,probeRunning:true,windowProbeResults:[]});
@@ -596,12 +613,18 @@ async function runWindowProbe() {
     return {ok:true,results};
   } finally {
     await chrome.storage.local.set({probeRunning:false});
-    running=false;
+    if (runId === mine) running=false;
   }
 }
 async function alarm() {
   await chrome.alarms.create('clip-queue',{periodInMinutes:1});
 }
+// The minute timer can be lost (e.g. after Chrome restores a profile). Recreate
+// it whenever the worker wakes or posting is started, without resetting it.
+async function ensureAlarm() {
+  try { if(!await chrome.alarms.get('clip-queue')) await alarm(); } catch {}
+}
+ensureAlarm();
 chrome.runtime.onInstalled.addListener(async()=>{
   // Installing/upgrading never enables public posting automatically.
   await chrome.storage.local.set({enabled:false}); await alarm();
