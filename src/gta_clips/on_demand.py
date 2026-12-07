@@ -38,11 +38,11 @@ VIEWS = re.compile(r"\((\d+) views\)")
 def planned(config: Config, window) -> dict:
     """The test settings a window's clip will get, known before rendering (all chosen by clip ID)."""
     clip_id = f"live-{window['stream_id']}-{window['anchor']}"
-    cut = choose_cut(window["stream_id"], window["anchor"], window["trigger_kind"], config.live.test_cuts)
+    cut = choose_cut(window["stream_id"], window["anchor"], window["trigger_kind"], config.live.test_cuts, config.paths.data_dir)
     return {"id": clip_id, "kind": window["trigger_kind"], "cut_before": cut[0], "cut_after": cut[1],
-            "hook_style": hook_styles.choose(clip_id, config.editing.test_hooks),
+            "hook_style": hook_styles.choose(clip_id, config.editing.test_hooks, config.paths.data_dir),
             "filler": fillers.choose(clip_id, config.editing.filler, config.paths.data_dir),
-            "trim": trims.choose(clip_id, config.editing.trim_dead_time),
+            "trim": trims.choose(clip_id, config.editing.trim_dead_time, config.paths.data_dir),
             "caption_style": caption_styles.choose(clip_id, config.editing.test_captions)}
 
 

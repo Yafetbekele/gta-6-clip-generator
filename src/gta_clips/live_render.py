@@ -140,7 +140,7 @@ def mark_unclippable(config: Config, burst, reason: str):
 
 
 def _cut(config: Config, burst) -> tuple[int, int]:
-    return choose(burst["stream_id"], burst["anchor"], burst["trigger_kind"], config.live.test_cuts)
+    return choose(burst["stream_id"], burst["anchor"], burst["trigger_kind"], config.live.test_cuts, config.paths.data_dir)
 
 
 def _render(config: Config, transcriber: Transcriber, burst, vod_id: str, start: int,
@@ -153,9 +153,9 @@ def _render(config: Config, transcriber: Transcriber, burst, vod_id: str, start:
     staging = config.paths.data_dir / "work"
     staging.mkdir(parents=True, exist_ok=True)
     cut_before, cut_after = _cut(config, burst)
-    hook_style = hook_styles.choose(clip_id, config.editing.test_hooks)
+    hook_style = hook_styles.choose(clip_id, config.editing.test_hooks, config.paths.data_dir)
     filler_kind = fillers.choose(clip_id, config.editing.filler, config.paths.data_dir)
-    trim_choice = trims.choose(clip_id, config.editing.trim_dead_time)
+    trim_choice = trims.choose(clip_id, config.editing.trim_dead_time, config.paths.data_dir)
     caption_style = caption_styles.choose(clip_id, config.editing.test_captions)
     length = cut_before + cut_after
     before = min(PAD, start)

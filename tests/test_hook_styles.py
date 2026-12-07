@@ -115,7 +115,7 @@ class HookRecordingTest(unittest.TestCase):
     def test_a_test_style_is_rendered_and_recorded(self):
         config = replace(self.config, editing=replace(self.config.editing, test_hooks=True))
         given, (clip_id, style, method) = self._render_live(config)
-        self.assertEqual(style, hook_styles.choose(clip_id, True))
+        self.assertEqual(style, hook_styles.choose(clip_id, True, config.paths.data_dir))
         self.assertEqual(given, style)
         self.assertEqual(method, "debate_generic_v1")
 

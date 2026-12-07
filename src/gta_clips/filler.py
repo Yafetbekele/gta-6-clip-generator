@@ -62,6 +62,11 @@ def choose(clip_id: str, mode: str, data_dir: Path) -> str | None:
         if mode != "off":
             logging.warning("editing.filler is %r but %s has no filler videos", mode, folder(data_dir))
         return None
+    # Kinds (and, in the test, no filler) are used in the shares adaptive.py sets from views;
+    # a kind just added gets an equal trial share until it has posts of its own.
+    from . import adaptive
+    arms = available if mode == "on" else available + [NONE]
+    return adaptive.choose(data_dir, "filler", arms, f"filler/{clip_id}")
     number = _hash("filler", clip_id)
     if mode == "on":
         return available[number % len(available)]

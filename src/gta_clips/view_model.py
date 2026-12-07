@@ -21,6 +21,7 @@ import time
 
 import numpy as np
 
+from . import adaptive
 from .config import Config
 from .db import connect
 
@@ -479,6 +480,7 @@ def train(config: Config, now: float | None = None) -> Model | None:
                   "caption_test": caption_results(db), "source_test": source_results(db),
                   "retention": retention_results(db),
                   "youtube_restrictions": restriction_results(db),
+                  "adaptive_shares": adaptive.save(db, config.paths.data_dir),
                   "test_note": "Each group needs about 30 posts before its median means much."}
     path = config.paths.data_dir / SUMMARY
     if len(rows) < MIN_POSTS:

@@ -18,8 +18,13 @@ from .context_text import TEST_STYLES
 STANDARD = "quote"
 
 
-def choose(clip_id: str, testing: bool) -> str | None:
-    """The hook style for this clip, or None when the test is off (the clip gets STANDARD)."""
+def choose(clip_id: str, testing: bool, data_dir=None) -> str | None:
+    """The hook style for this clip, or None when the test is off (the clip gets STANDARD).
+
+    With ``data_dir``, styles are used in the shares adaptive.py sets from their views."""
     if not testing:
         return None
+    if data_dir is not None:
+        from . import adaptive
+        return adaptive.choose(data_dir, "hook", list(TEST_STYLES), f"hook/{clip_id}")
     return TEST_STYLES[sha256(f"hook/{clip_id}".encode()).digest()[0] % len(TEST_STYLES)]

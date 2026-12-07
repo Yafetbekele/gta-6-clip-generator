@@ -51,9 +51,9 @@ def _process(config: Config, twitch: Twitch, vod: Vod, transcriber: Transcriber)
             clip_dir.mkdir()
             relative = Path("clips") / f"{clip_id}.mp4"
             details = {}
-            hook_style = hook_styles.choose(clip_id, config.editing.test_hooks)
+            hook_style = hook_styles.choose(clip_id, config.editing.test_hooks, base)
             filler_kind = fillers.choose(clip_id, config.editing.filler, base)
-            trim_choice = trims.choose(clip_id, config.editing.trim_dead_time)
+            trim_choice = trims.choose(clip_id, config.editing.trim_dead_time, base)
             caption_style = caption_styles.choose(clip_id, config.editing.test_captions)
             try:
                 transcript = render(source, clip_dir, base / relative, moment, vod.streamer,

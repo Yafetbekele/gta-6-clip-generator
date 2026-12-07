@@ -33,12 +33,17 @@ QUIET_SHARE = 0.8
 QUIET_DB = 10.0
 
 
-def choose(clip_id: str, mode: str) -> str | None:
-    """TRIM or NONE for this clip, or None when the test is off (the clip is not trimmed)."""
+def choose(clip_id: str, mode: str, data_dir=None) -> str | None:
+    """TRIM or NONE for this clip, or None when the test is off (the clip is not trimmed).
+
+    With ``data_dir``, the test follows the shares adaptive.py sets from views."""
     if mode == "off":
         return None
     if mode == "on":
         return TRIM
+    if data_dir is not None:
+        from . import adaptive
+        return adaptive.choose(data_dir, "trim", [TRIM, NONE], f"trim/{clip_id}")
     return TRIM if sha256(f"trim/{clip_id}".encode()).digest()[0] % 2 == 0 else NONE
 
 

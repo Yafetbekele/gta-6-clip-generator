@@ -28,12 +28,18 @@ MOST_BEFORE = max(BEFORE + (STANDARD[0], VIEWER[0]))
 MOST_AFTER = max(AFTER + (STANDARD[1], VIEWER[1]))
 
 
-def choose(stream_id: str, anchor: int, kind: str, testing: bool) -> tuple[int, int]:
-    """(seconds before, seconds after) the burst for this clip."""
+def choose(stream_id: str, anchor: int, kind: str, testing: bool, data_dir=None) -> tuple[int, int]:
+    """(seconds before, seconds after) the burst for this clip.
+
+    With ``data_dir``, cuts are used in the shares adaptive.py sets from their views."""
     if kind == "viewer_clip":
         return VIEWER
     if not testing or kind != "burst":
         return STANDARD
+    if data_dir is not None:
+        from . import adaptive
+        options = {adaptive.cut_label(*cut): cut for cut in [STANDARD] + [(b, a) for b in BEFORE for a in AFTER]}
+        return options[adaptive.choose(data_dir, "cut", list(options), f"cut/{stream_id}/{anchor}")]
     digest = sha256(f"{stream_id}/{anchor}".encode()).digest()
     if digest[2] % CONTROL_EVERY == 0:
         return STANDARD

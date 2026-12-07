@@ -117,7 +117,7 @@ class LiveTest(unittest.TestCase):
         start = anchor - 75
         config = replace(self.config, live=replace(self.config.live, test_cuts=True))
         self.assertTrue(record_burst(config, Broadcast("12", "42", "streamer", start), anchor, 22))
-        before, after = cuts.choose("12", anchor, "burst", True)
+        before, after = cuts.choose("12", anchor, "burst", True, config.paths.data_dir)
         with patch("gta_clips.live_render.Twitch") as twitch,                 patch("gta_clips.live_render.download_vod") as download,                 patch("gta_clips.live_render.render", return_value="The jump worked") as render:
             twitch.return_value.get.return_value = {"data": [
                 {"stream_id": "12", "id": "9", "duration": "3m",
