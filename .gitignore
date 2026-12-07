@@ -3,6 +3,8 @@
 !/.env.example
 /config.toml
 /browser-upload.json
+/android-upload.json
+/tools/android/
 /data/
 /.venv/
 /.venv-ai/

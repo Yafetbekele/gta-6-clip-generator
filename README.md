@@ -265,3 +265,13 @@ Keep OAuth callback URLs, credentials, tokens, media, and the SQLite database pr
 # Optional browser uploads
 
 For uploading ready-folder clips without API keys using a dedicated browser login, see [BROWSER-UPLOAD.md](BROWSER-UPLOAD.md). Includes YouTube, TikTok and Instagram adapters, a local duplicate ledger, and posting limits. Live validation of the new browser adapters is still required.
+
+# Native Android Instagram and TikTok uploads
+
+For the USB-connected Android uploader, see [ANDROID-UPLOADER.md](ANDROID-UPLOADER.md).
+Open **Android Uploader.cmd** for connection checks, account verification, previews,
+one-clip tests and scheduling. It shares the ready-folder ownership and posting
+ledger, allows at most three attempts per account/platform per rolling 24 hours,
+and leaves uncertain submissions held for review. Every native destination starts
+disabled and requires device/app calibration and a successful phone test before
+scheduled posting. The existing YouTube uploader is unchanged.

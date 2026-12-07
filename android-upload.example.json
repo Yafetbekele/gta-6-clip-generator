@@ -1,0 +1,288 @@
+{
+  "version": 1,
+  "source_settings": "browser-upload.json",
+  "state_dir": "data/android-upload",
+  "enabled": false,
+  "device": {
+    "serial": "YOUR_USB_SERIAL",
+    "adb_path": "tools/android/platform-tools/adb.exe"
+  },
+  "apps": {
+    "instagram": {
+      "platform": "instagram",
+      "package": "com.instagram.android",
+      "calibrated_version": "",
+      "selectors": {
+        "caption": [
+          {
+            "class": "android.widget.EditText"
+          }
+        ],
+        "next": [
+          {
+            "text": "Next"
+          },
+          {
+            "description": "Next"
+          }
+        ],
+        "public_selected": [
+          {
+            "text": "Everyone"
+          },
+          {
+            "text": "Public"
+          }
+        ],
+        "audience": [
+          {
+            "text": "Who can watch this video"
+          },
+          {
+            "text": "Who can view this post"
+          },
+          {
+            "text": "Audience"
+          }
+        ],
+        "everyone_option": [
+          {
+            "text": "Everyone"
+          },
+          {
+            "text": "Public"
+          }
+        ],
+        "audience_done": [
+          {
+            "text": "Done"
+          },
+          {
+            "description": "Done"
+          }
+        ],
+        "copy_link": [
+          {
+            "text": "Copy link"
+          },
+          {
+            "description": "Copy link"
+          }
+        ],
+        "submission_complete": [
+          {
+            "text": "Your video has been uploaded"
+          },
+          {
+            "text": "Your reel has been shared"
+          },
+          {
+            "text": "Reel shared"
+          }
+        ],
+        "first_post": [],
+        "post_caption": [],
+        "share_post": [],
+        "composer_identity": [],
+        "profile_tab": [
+          {
+            "resource_id": "com.instagram.android:id/profile_tab"
+          },
+          {
+            "description": "Profile"
+          }
+        ],
+        "own_profile": [
+          {
+            "text": "Edit profile"
+          },
+          {
+            "text": "Edit Profile"
+          }
+        ],
+        "identity": [
+          {
+            "resource_id": "com.instagram.android:id/action_bar_title"
+          },
+          {
+            "resource_id": "com.instagram.android:id/row_profile_header_textview_username"
+          }
+        ],
+        "switch_account": [
+          {
+            "description": "Switch accounts"
+          },
+          {
+            "resource_id": "com.instagram.android:id/action_bar_title"
+          }
+        ],
+        "empty_profile": [
+          {
+            "text": "No posts yet"
+          },
+          {
+            "text": "Share your first photo"
+          }
+        ],
+        "reels_choice": [
+          {
+            "text": "Reel"
+          },
+          {
+            "text": "Reels"
+          }
+        ],
+        "publish": [
+          {
+            "text": "Share"
+          },
+          {
+            "description": "Share"
+          }
+        ]
+      }
+    },
+    "tiktok": {
+      "platform": "tiktok",
+      "package": "com.zhiliaoapp.musically",
+      "calibrated_version": "",
+      "selectors": {
+        "caption": [
+          {
+            "class": "android.widget.EditText"
+          }
+        ],
+        "next": [
+          {
+            "text": "Next"
+          },
+          {
+            "description": "Next"
+          }
+        ],
+        "public_selected": [
+          {
+            "text": "Everyone"
+          },
+          {
+            "text": "Public"
+          }
+        ],
+        "audience": [
+          {
+            "text": "Who can watch this video"
+          },
+          {
+            "text": "Who can view this post"
+          },
+          {
+            "text": "Audience"
+          }
+        ],
+        "everyone_option": [
+          {
+            "text": "Everyone"
+          },
+          {
+            "text": "Public"
+          }
+        ],
+        "audience_done": [
+          {
+            "text": "Done"
+          },
+          {
+            "description": "Done"
+          }
+        ],
+        "copy_link": [
+          {
+            "text": "Copy link"
+          },
+          {
+            "description": "Copy link"
+          }
+        ],
+        "submission_complete": [
+          {
+            "text": "Your video has been uploaded"
+          },
+          {
+            "text": "Your reel has been shared"
+          },
+          {
+            "text": "Reel shared"
+          }
+        ],
+        "first_post": [],
+        "post_caption": [],
+        "share_post": [],
+        "composer_identity": [],
+        "profile_tab": [
+          {
+            "description": "Profile"
+          },
+          {
+            "text": "Profile"
+          }
+        ],
+        "own_profile": [
+          {
+            "text": "Edit profile"
+          },
+          {
+            "description": "Edit profile"
+          }
+        ],
+        "identity": [
+          {
+            "text_pattern": "@[A-Za-z0-9_.]{1,30}"
+          }
+        ],
+        "switch_account": [
+          {
+            "description": "Switch account"
+          },
+          {
+            "description": "Switch accounts"
+          }
+        ],
+        "empty_profile": [
+          {
+            "text": "Your videos will appear here"
+          },
+          {
+            "text": "No videos yet"
+          }
+        ],
+        "reels_choice": [],
+        "publish": [
+          {
+            "text": "Post"
+          },
+          {
+            "description": "Post"
+          }
+        ]
+      }
+    }
+  },
+  "accounts": {
+    "gta6-1": {
+      "instagram": {
+        "handle": "your_instagram_handle",
+        "enabled": false,
+        "daily_limit": 3,
+        "spacing_minutes": 480,
+        "schedule_jitter_minutes": 30
+      },
+      "tiktok": {
+        "handle": "your_tiktok_handle",
+        "enabled": false,
+        "daily_limit": 3,
+        "spacing_minutes": 480,
+        "schedule_jitter_minutes": 30
+      }
+    }
+  }
+}
