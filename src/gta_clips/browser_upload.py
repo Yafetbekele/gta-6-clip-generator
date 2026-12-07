@@ -146,8 +146,11 @@ def exists(db, platform, account, clip):
 
 def allowed(db, platform, account, daily_limit, spacing, now):
     # Rolling 24h and attempts, including uncertain outcomes, count toward limits.
+    # A clip skipped for a copyright claim (left as a private draft) still uses a
+    # daily attempt, but the next clip need not wait out the posting interval.
     count, latest = db.execute(
-        "SELECT COUNT(*), MAX(started) FROM posts WHERE platform=? AND account=? AND started>?",
+        "SELECT COUNT(*), MAX(CASE WHEN state!='skipped' THEN started END) FROM posts "
+        "WHERE platform=? AND account=? AND started>?",
         (platform, account, now - 86400),
     ).fetchone()
     return (daily_limit is None or count < daily_limit) and (latest is None or now - latest >= spacing)

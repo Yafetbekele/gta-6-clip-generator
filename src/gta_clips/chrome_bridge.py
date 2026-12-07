@@ -189,7 +189,7 @@ class Queue:
                 if account_block(db, "youtube", account, target) or db.execute("SELECT 1 FROM chrome_attention WHERE account=?", (account,)).fetchone():
                     if test:self._test_skip(db,test[0],account,"Account needs manual attention")
                     continue
-                latest = db.execute("SELECT MAX(started) FROM posts WHERE platform='youtube' AND account=?", (account,)).fetchone()[0]
+                latest = db.execute("SELECT MAX(started) FROM posts WHERE platform='youtube' AND account=? AND state!='skipped'", (account,)).fetchone()[0]
                 limit = target.get("daily_limit", 3)
                 limit = min(3, int(limit)) if limit is not None else 3
                 spacing = posting_spacing(account, "youtube", target, latest or 0)
@@ -253,7 +253,7 @@ class Queue:
         receipt = action == 'receipt'
         if receipt:
             action = 'posted'
-        if action not in ("start", "heartbeat", "posted", "failed"):
+        if action not in ("start", "heartbeat", "posted", "failed", "claimed"):
             raise ValueError("Unknown event")
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -261,7 +261,7 @@ class Queue:
             if not row:
                 raise ValueError("Unknown job")
             job = json.loads(row["payload"])
-            if action in ("start", "posted") and data.get("channel_id") != job["channel_id"]:
+            if action in ("start", "posted", "claimed") and data.get("channel_id") != job["channel_id"]:
                 raise ValueError("Channel identity does not match the reserved job")
             if action == 'posted' and not re.fullmatch(r"https://(?:www\.)?(?:youtube\.com/(?:shorts/|watch\?v=)|youtu\.be/)[\w-]+", data.get('url', '')):
                 raise ValueError('Missing confirmed publication URL')
@@ -270,6 +270,10 @@ class Queue:
                 if not saved or saved['url'] != data['url']:
                     raise ValueError('Publication URL differs from the saved result')
                 return {'ok': True}
+            if row['state'] == 'skipped' and action == 'claimed':
+                return {'ok': True}  # Same result delivered twice.
+            if action == 'claimed' and row['state'] != 'uploading':
+                raise ValueError('Only a started upload can be skipped for a claim')
             if row['state'] in ('held', 'posted') and action == 'failed':
                 return {'ok': True}  # Lost failure response must not stop other accounts.
             late_failure = action == 'failed' and row['state'] in ('expired', 'delivery_expired', 'uploading', 'reserved')
@@ -300,7 +304,7 @@ class Queue:
                 clip = next((c for c in iter_scan(root, row["account"], only_id=row["clip_id"]) if c.digest == row["digest"]), None)
                 if clip is None or not clip.file.is_relative_to(root) or exists(db, "youtube", row["account"], clip):
                     raise ValueError("Clip changed, disappeared or is already tracked")
-                latest = db.execute("SELECT MAX(started) FROM posts WHERE platform='youtube' AND account=?", (row["account"],)).fetchone()[0]
+                latest = db.execute("SELECT MAX(started) FROM posts WHERE platform='youtube' AND account=? AND state!='skipped'", (row["account"],)).fetchone()[0]
                 limit = target.get("daily_limit", 3)
                 if not allowed(db, "youtube", row["account"], min(3, int(limit if limit is not None else 3)), posting_spacing(row["account"], "youtube", target, latest or 0), now):
                     raise ValueError("Posting interval or quota changed")
@@ -312,6 +316,15 @@ class Queue:
                     raise ValueError("Missing confirmed publication URL")
                 db.execute("UPDATE posts SET state='posted',finished=?,url=?,detail='Confirmed by normal Chrome extension' WHERE platform='youtube' AND account=? AND clip_id=?", (now, data["url"], row["account"], row["clip_id"]))
                 db.execute("UPDATE chrome_jobs SET state='posted' WHERE id=?", (row["id"],))
+            elif action == "claimed":
+                # Never published: the private draft stays in Studio, this clip is
+                # never retried, and the channel keeps posting its other clips.
+                draft = data.get("url", "")
+                if not re.fullmatch(r"https://(?:www\.)?(?:youtube\.com/(?:shorts/|watch\?v=)|youtu\.be/)[\w-]+", draft):
+                    draft = ""
+                detail = ("Skipped: YouTube found claimed content; left as private draft " + draft).strip()[:300]
+                db.execute("UPDATE posts SET state='skipped',finished=?,url='',detail=? WHERE platform='youtube' AND account=? AND clip_id=?", (now, detail, row["account"], row["clip_id"]))
+                db.execute("UPDATE chrome_jobs SET state='skipped',detail=? WHERE id=?", (detail, row["id"]))
             elif action == "failed":
                 detail = str(data.get("detail", "Inspect upload tab"))[:300]
                 db.execute("UPDATE chrome_jobs SET state='held',detail=? WHERE id=?", (detail, row["id"]))
@@ -320,7 +333,7 @@ class Queue:
                     db.execute("UPDATE posts SET finished=?,detail=? WHERE platform='youtube' AND account=? AND clip_id=?", (now, detail, row["account"], row["clip_id"]))
             db.execute("UPDATE chrome_jobs SET expires=? WHERE id=?", (now + LEASE_SECONDS, row["id"]))
             if action != 'heartbeat':
-                state = {'start':'uploading','posted':'posted','failed':'held'}[action]
+                state = {'start':'uploading','posted':'posted','failed':'held','claimed':'skipped'}[action]
                 db.execute("UPDATE chrome_test_accounts SET state=?,detail=? WHERE (run_id,account) IN (SELECT run_id,account FROM chrome_test_jobs WHERE job_id=?)",(state,str(data.get('detail',data.get('url','')))[:300],row['id']))
         return {"ok": True}
 

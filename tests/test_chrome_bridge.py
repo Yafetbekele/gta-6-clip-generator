@@ -217,6 +217,28 @@ class QueueTests(unittest.TestCase):
         self.job()
         self.assertIsNone(Queue(self.settings).next(100005)['job'])
 
+    def test_claimed_clip_is_skipped_and_channel_keeps_posting(self):
+        job=self.job()
+        with self.assertRaises(ValueError):self.event(job,'claimed')  # Nothing was sent yet.
+        self.event(job,'start')
+        self.event(job,'claimed',url='https://youtube.com/shorts/draft123ab')
+        self.event(job,'claimed',url='https://youtube.com/shorts/draft123ab')  # Repeated delivery is harmless.
+        with self.queue.db() as db:
+            post=db.execute("select state,url,detail from posts where clip_id='clip-1'").fetchone()
+            self.assertEqual(post['state'],'skipped');self.assertEqual(post['url'],'')
+            self.assertIn('private draft https://youtube.com/shorts/draft123ab',post['detail'])
+            self.assertIsNone(db.execute('select 1 from chrome_attention').fetchone())
+        other=self.video.with_name('1300 second.mp4');other.write_bytes(b'other video')
+        other.with_suffix('.txt').write_text(NOTE.replace('clip-1','clip-2'))
+        # Next clip right away (no 8-hour wait), never the claimed one again.
+        self.assertEqual(self.job(100010)['clip_id'],'clip-2')
+        with self.queue.db() as db:  # The skipped attempt still uses one of the day's 3.
+            for i in range(2):
+                db.execute("insert into posts values('youtube','first',?,?,'skipped',?,NULL,'','')",(f'claim-{i}',f'd-{i}',99990+i))
+        self.queue=Queue(self.settings)
+        with self.queue.db() as db:db.execute("update chrome_jobs set expires=0")
+        self.assertIsNone(self.job(100020))
+
     def test_publication_requires_start_and_recognizable_url(self):
         job=self.job()
         with self.assertRaises(ValueError):self.event(job,'posted',url='https://youtube.com/shorts/abc123')

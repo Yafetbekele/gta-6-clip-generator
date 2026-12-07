@@ -196,6 +196,8 @@ async function pageAction(tabId, action, value, world) {
       if (action === 'checks') {
         const nodes = [...document.querySelectorAll('h1,h2,h3,ytcp-video-upload-progress,ytcp-uploads-checks,ytcp-ve,span,div')].filter(visible);
         const labels = nodes.map(text);
+        // Studio's own finished-checks line. A claimed video is never published.
+        if (labels.includes('Checks complete. Claimed content found.')) return 'claimed';
         return labels.includes('Checks complete. No issues found.') ||
           (labels.includes('Initial check') && nodes.filter(el => text(el) === 'No issues found' && ![...el.children].some(child => text(child) === 'No issues found')).length === 2);
       }
@@ -497,7 +499,7 @@ async function refreshViews(job) {
 async function upload(job) {
   const {backgroundUploads = true} = await chrome.storage.local.get('backgroundUploads');
   const initialUrl=initialUploadUrl(job);
-  let tab, attached = false, confirmed = false, posted = false, heartbeat, url = '', failure = '';
+  let tab, attached = false, confirmed = false, posted = false, skipped = false, heartbeat, url = '', failure = '';
   let confirmationMethod='';
   let ownedWindow,windowFocusedDuringUpload=false;
   const focusEvents=[];
@@ -546,7 +548,17 @@ async function upload(job) {
       'Tell viewers about your video (type @ to mention a channel)':job.description
     }),'saved title and description');
     await until(() => pageAction(tab.id,'click',['Checks','Initial check']),'checks tab');
-    await until(() => pageAction(tab.id,'checks'),'YouTube checks',600);
+    if (await until(() => pageAction(tab.id,'checks'),'YouTube checks',600) === 'claimed') {
+      // Leave it as Studio's private draft, never publish it, and let the
+      // channel continue with its next clip instead of pausing.
+      url = await pageAction(tab.id,'videoLink').catch(() => '') || '';
+      if (!/^https:\/\/(?:www\.)?(?:youtube\.com\/(?:shorts\/|watch\?v=)|youtu\.be\/)[\w-]+$/.test(url)) url = '';
+      skipped = true;
+      await queueResult({job_id:job.id,event:'claimed',channel_id:job.channel_id,url});
+      await flushResults(3).catch(()=>{});
+      await note('Skipped on ' + job.account + ': YouTube found claimed content; left as a private draft');
+      return;
+    }
     await until(() => pageAction(tab.id,'click',['Visibility']),'visibility tab');
     await until(() => pageAction(tab.id,'click',['Public']),'public visibility');
     await until(() => pageAction(tab.id,'publicSelected'),'confirmed public visibility');
@@ -591,7 +603,7 @@ async function upload(job) {
       await chrome.storage.local.set({recentUploads:[{
         jobId:job.id, account:job.account, channelId:job.channel_id,
         tabId:tab?.id, windowId:ownedWindow?.id,windowMode:backgroundUploads?'unfocused_window':'visible_tab',
-        windowFocusedDuringUpload,url,confirmed,confirmationMethod,recorded:posted,error:failure,finished:Date.now()
+        windowFocusedDuringUpload,url,confirmed,confirmationMethod,recorded:posted,skipped,error:failure,finished:Date.now()
       },...recentUploads].slice(0,30)});
     } finally {
       // Closing/detaching releases MV3's keepalive and may terminate the worker.
