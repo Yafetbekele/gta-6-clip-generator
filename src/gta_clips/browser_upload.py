@@ -54,11 +54,15 @@ class Clip:
 def iter_scan(root: Path, account: str, *, skip_ids=None, only_id=None, newest_first=False):
     """Read only explicitly delimited public metadata; never upload sign-in notes.
 
-    Ready paths are <YYYY-MM-DD>/<account>/<HHMM-NN title>.mp4, so reverse path
-    order visits the most recent day and time first.
+    Ready paths are <YYYY-MM-DD>/<account>/<HHMM-NN title>.mp4. newest_first
+    visits the most recent day first; within a day it keeps file-name order,
+    which is the order the hourly export ranked the clips (01 first).
     """
     seen = set()
-    for file in sorted(root.rglob("*.mp4"), reverse=newest_first):
+    files = sorted(root.rglob("*.mp4"))
+    if newest_first:
+        files.sort(key=lambda f: f.parent.parent.name, reverse=True)  # Stable: name order kept per day.
+    for file in files:
         if file.parent.name != account:
             continue
         note = file.with_suffix(".txt").read_text(encoding="utf-8-sig")

@@ -195,9 +195,11 @@ class QueueTests(unittest.TestCase):
         older=self.root/'ready/2026-11-26/first'; older.mkdir(parents=True)
         (older/'2300 old.mp4').write_bytes(b'older day')
         (older/'2300 old.txt').write_text(NOTE.replace('clip-1','yesterday'))
-        later=self.video.with_name('2359 latest.mp4'); later.write_bytes(b'latest')
-        later.with_suffix('.txt').write_text(NOTE.replace('clip-1','latest'))
-        self.assertEqual(self.job()['clip_id'],'latest')
+        today=self.root/'ready/2026-11-28/first'; today.mkdir(parents=True)
+        for name,clip in (('2300-03 later pick.mp4','third'),('1400-02 second pick.mp4','second'),('1400-01 best pick.mp4','best')):
+            (today/name).write_bytes(clip.encode()); (today/name).with_suffix('.txt').write_text(NOTE.replace('clip-1',clip))
+        # Newest day first; within it, the export's ranking (01 before 02), not the latest file.
+        self.assertEqual(self.job()['clip_id'],'best')
 
     def test_disabled_account_and_daily_limits_and_spacing(self):
         self.cfg['accounts']['first']['youtube']['auto_post']=False;self.write_config()
