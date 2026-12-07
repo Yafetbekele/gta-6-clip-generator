@@ -205,6 +205,12 @@ async function pageAction(tabId, action, value, world) {
         return controls().some(el => (text(el) === 'Public' || el.getAttribute('aria-label') === 'Public') &&
           (el.getAttribute('aria-checked') === 'true' || el.hasAttribute('checked')));
       }
+      if (action === 'visibilityState') {
+        const radios=[...document.querySelectorAll('tp-yt-paper-radio-button,[role="radio"]')].filter(visible);
+        const heading=[...document.querySelectorAll('h1')].filter(visible).map(text)[0]||'no heading';
+        return heading+'; '+(radios.map(r=>text(r).split(' ')[0]+':'+(r.getAttribute('aria-checked')||'?')).join(',')||'no options')+
+          '; Public matches:'+find(['Public']).length;
+      }
       if (action === 'audienceSelected') {
         return controls().some(el=>(text(el)==="No, it's not made for kids"||el.getAttribute('aria-label')==="No, it's not made for kids")&&
           (el.getAttribute('aria-checked')==='true'||el.hasAttribute('checked')));
@@ -560,8 +566,18 @@ async function upload(job) {
       return;
     }
     await until(() => pageAction(tab.id,'click',['Visibility']),'visibility tab');
-    await until(() => pageAction(tab.id,'click',['Public']),'public visibility');
-    await until(() => pageAction(tab.id,'publicSelected'),'confirmed public visibility');
+    // A single click can land while the step is still laying out and do nothing.
+    // Choosing the Public option publishes nothing; Publish below is separate.
+    try {
+      await until(async()=>{
+        if(await pageAction(tab.id,'publicSelected'))return true;
+        await pageAction(tab.id,'click',['Public']);
+        return await pageAction(tab.id,'publicSelected');
+      },'confirmed public visibility',90);
+    } catch(error) {
+      const state=await pageAction(tab.id,'visibilityState').catch(()=>null);
+      throw new Error((error.message+(state?' | '+state:'')).slice(0,250));
+    }
     url = await pageAction(tab.id,'videoLink');
     if (!/^https:\/\/(?:www\.)?(?:youtube\.com\/(?:shorts\/|watch\?v=)|youtu\.be\/)[\w-]+$/.test(url)) throw new Error('Missing publication URL');
     await identity(tab.id, job.channel_id);
