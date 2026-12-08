@@ -229,6 +229,21 @@ class SelectorTests(unittest.TestCase):
         with patch('gta_clips.android_device.time.sleep'):phone.verify_account('expected')
         self.assertEqual(calls,['switch_account','account-choice','profile-tab'])
 
+    def test_composer_navigation_never_taps_a_share_control(self):
+        # An Instagram layout reused the "next" control as Share; navigation must not publish.
+        phone=PhoneUI.__new__(PhoneUI);phone.package='app.target';phone.app={'selectors':{}}
+        phone.adb=type('A',(),{'share':lambda *a:None})()
+        phone.verify_account=lambda expected:None
+        phone.current_package=lambda:'app.target'
+        phone.xml=lambda:'<hierarchy/>'
+        share='<node content-desc="Share" resource-id="clips_right_action_button" bounds="[0,0][10,10]"/>'
+        import xml.etree.ElementTree as ET
+        phone.select=lambda name,xml=None,optional=False:ET.fromstring(share) if name=='next' else None
+        taps=[];phone.tap_node=taps.append
+        with patch('gta_clips.android_device.time.sleep'),self.assertRaises(NeedsUser):
+            phone.prepare('expected','content://x','caption')
+        self.assertEqual(taps,[])
+
     def test_other_app_screens_are_never_captured(self):
         class Device:
             def app_current(self):return {'package':'com.google.android.gms'}

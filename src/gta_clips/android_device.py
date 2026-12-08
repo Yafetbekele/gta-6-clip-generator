@@ -484,6 +484,11 @@ class PhoneUI:
             for name in ('reels_choice','next'):
                 node=self.select(name,xml=screen,optional=True)
                 if node is not None:
+                    # Some layouts reuse the "next" control for publishing. Only
+                    # the single checked Post tap may publish, never navigation.
+                    label=' '.join(((node.get('text') or '')+' '+(node.get('content-desc') or '')).split()).lower()
+                    if re.search(r'\b(share|post|publish)\b',label):
+                        raise NeedsUser(f'Composer navigation landed on a publishing control ({label}); no tap sent')
                     if steps>=4: raise NeedsUser('Composer exceeded its bounded navigation steps')
                     self.tap_node(node);steps+=1;advanced=True;time.sleep(1.5);break
             if not advanced: time.sleep(.5)
