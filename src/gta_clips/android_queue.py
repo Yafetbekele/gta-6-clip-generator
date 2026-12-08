@@ -182,6 +182,22 @@ class AndroidQueue:
                 with self.db() as db:
                     db.execute('INSERT OR REPLACE INTO android_bad_clips VALUES(?,?,?)',(str(file),file.stat().st_mtime_ns if file.exists() else 0,str(exc)[:300]))
 
+    def find_clip(self, account, clip_id):
+        """The ready clip for an earlier attempt (ready files stay until posted)."""
+        for note_path in sorted(self.root.rglob('*.txt')):
+            if note_path.parent.name != account: continue
+            try: note = note_path.read_text(encoding='utf-8-sig').replace('\r\n','\n')
+            except (OSError, UnicodeError): continue
+            m = re.search(r'^Title:\n(.+?)\n\nDescription:\n(.*?)\n\nHashtags:\n(.*?)\n\nClip ID: ([^\n]+)\s*$',note,re.M|re.S)
+            if not m or m.group(4).strip() != clip_id: continue
+            title, description, tags, _ = [x.strip() for x in m.groups()]
+            file = note_path.with_suffix('.mp4')
+            digest = ''
+            if file.exists():
+                with file.open('rb') as f: digest = hashlib.file_digest(f,'sha256').hexdigest()
+            return Clip(file.resolve(),clip_id,digest,title,(description+'\n\n'+tags).strip())
+        return None
+
     def claim_submission(self, account, platform, clip):
         """Commit uncertainty immediately before the one irreversible Post tap."""
         target = self.target(account,platform)

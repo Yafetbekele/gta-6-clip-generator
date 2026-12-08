@@ -66,7 +66,10 @@ def connect(queue,platform):
     if serial!=queue.config['device'].get('serial'):
         raise NeedsUser('Save the exact phone serial in Android settings before verification/posting')
     # Do not manipulate the phone while another account's uploader holds it.
-    return adb,PhoneUI(adb,queue.config['apps'][platform])
+    phone=PhoneUI(adb,queue.config['apps'][platform])
+    phone.switcher_labels={handle(t['handle']):t['switcher_label'] for p in queue.config['accounts'].values()
+                           for name,t in p.items() if name==platform and t.get('handle') and t.get('switcher_label')}
+    return adb,phone
 
 
 def device_lock(queue):
@@ -106,6 +109,8 @@ def publish_one(queue,account,platform,*,publish=False,scheduled=False,phone_fac
         try:
             adb,phone=phone_factory(queue,platform)
             expected=target['handle']
+            # Never inherit a half-finished composer from an earlier stopped run.
+            if hasattr(phone,'fresh_start'): phone.fresh_start()
             phone.verify_account(expected)
             queue.mark_verified(account,platform)
             # Capture the previous top post's link. New publication must have a
@@ -147,8 +152,55 @@ def publish_one(queue,account,platform,*,publish=False,scheduled=False,phone_fac
             return {'account':account,'platform':platform,'clip_id':clip.clip_id,'status':'posted','url':link}
         except Exception as exc:
             detail=f'{type(exc).__name__}: {str(exc)[:300]}'
+            logging.warning('%s/%s stopped: %s',account,platform,detail)
+            if attempt is None and phone is not None:
+                # Preflight only (no Post tap was sent): drop the draft and the
+                # phone copy so the next run starts clean.
+                try:
+                    if publish and hasattr(phone,'fresh_start'): phone.fresh_start()
+                    if remote and publish: adb.remove_video(remote,uri)
+                except Exception: pass
             queue.fail(account,platform,detail,attempt,manual=isinstance(exc,NeedsUser) and any(w in str(exc).lower() for w in ('verification','appeal','wrong account','different','calibrate','login','permission')))
             return {'account':account,'platform':platform,'status':'needs review' if attempt else 'preflight stopped; no post attempt charged','detail':detail,'attempt':attempt}
+        finally:
+            if phone is not None and hasattr(phone,'restore_keyboard'): phone.restore_keyboard()
+
+
+RECHECK_EVERY=30*60
+RECHECK_WINDOW=48*3600
+
+
+def recheck_held(queue,*,phone_factory=connect,now=None,force=False):
+    """Retry the link read for held submissions (e.g. TikTok videos still under
+    review). Recorded only when the newest own post has this clip's exact unique
+    caption and an unused link; never re-uploads anything."""
+    now=time.time() if now is None else now
+    marks_path=queue.state/'recheck.json'
+    try: marks=json.loads(marks_path.read_text())
+    except (OSError,ValueError): marks={}
+    with queue.db() as db:
+        rows=[dict(r) for r in db.execute("SELECT * FROM android_attempts WHERE state='held' AND started>? ORDER BY started",(now-RECHECK_WINDOW,))]
+    results=[]
+    for row in rows:
+        if not force and now-marks.get(row['id'],0)<RECHECK_EVERY: continue
+        marks[row['id']]=now;atomic_json(marks_path,marks)
+        clip=queue.find_clip(row['account'],row['clip_id'])
+        if clip is None: continue
+        phone=None
+        try:
+            expected=queue.target(row['account'],row['platform'])['handle']
+            if handle(expected)!=row['handle']: continue
+            adb,phone=phone_factory(queue,row['platform'])
+            phone.verify_account(expected)
+            link=phone.read_latest_link(expected,expected_caption=caption(clip))
+            queue.finish(row['id'],link)
+            logging.info('Held %s/%s attempt %s confirmed later: %s',row['account'],row['platform'],row['id'],link)
+            results.append({'attempt':row['id'],'url':link})
+        except Exception as exc:
+            logging.info('Held attempt %s still unconfirmed: %s',row['id'],str(exc)[:200])
+        finally:
+            if phone is not None and hasattr(phone,'restore_keyboard'): phone.restore_keyboard()
+    return results
 
 
 def replay_receipts(queue):
@@ -178,6 +230,7 @@ def tick(path,publish=True):
         with device_lock(queue):
             replay_receipts(queue)
             queue.recover_crash()
+            recheck_held(queue)
         targets=[]
         with queue.db() as db:
             for account,platforms in queue.config['accounts'].items():
@@ -209,7 +262,7 @@ def main():
     parser.add_argument('--settings',type=Path,default=Path('android-upload.json'))
     sub=parser.add_subparsers(dest='command',required=True)
     init=sub.add_parser('init');init.add_argument('--source',type=Path,default=Path('browser-upload.json'));init.add_argument('--serial',default='')
-    for name in ('doctor','status','start','stop','tick','watch'): sub.add_parser(name)
+    for name in ('doctor','status','start','stop','tick','watch','recheck'): sub.add_parser(name)
     serial=sub.add_parser('device');serial.add_argument('serial')
     for name in ('verify','capture','preview','publish','enable','disable','resume','reconcile','handle','transfer-test','inspect-composer'):
         p=sub.add_parser(name);p.add_argument('account');p.add_argument('platform',choices=PLATFORMS)
@@ -244,6 +297,9 @@ def main():
         if not isinstance(specs,list) or not specs or not all(isinstance(s,dict) for s in specs): raise ValueError('Expected nonempty selector list')
         queue.config['apps'][args.platform]['selectors'][args.name]=specs
         atomic_json(queue.path,queue.config);print('Saved selector; scheduled tests must be repeated after changes');return
+    if args.command=='recheck':
+        with device_lock(queue):print(json.dumps(recheck_held(queue,force=True),indent=2))
+        return
     if args.command=='tick':print(json.dumps(tick(args.settings),indent=2));return
     if args.command=='watch':
         with worker_lock(queue.state,'android-watch'):

@@ -53,6 +53,11 @@ class Adb:
         command = [self.exe] + (['-s',self.serial] if selected and self.serial else []) + list(args)
         flags = subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0
         r = subprocess.run(command,capture_output=True,text=True,encoding='utf-8',errors='replace',timeout=timeout,creationflags=flags)
+        if r.returncode and 'daemon' in (r.stderr or '') and args[:1]!=('push',):
+            # The local adb server died (common after sleep/USB resets): restart
+            # it once and repeat this read-only/idempotent command.
+            subprocess.run([self.exe,'start-server'],capture_output=True,timeout=30,creationflags=flags)
+            r = subprocess.run(command,capture_output=True,text=True,encoding='utf-8',errors='replace',timeout=timeout,creationflags=flags)
         if r.returncode:
             raise NeedsUser((r.stderr or r.stdout).strip()[:300])
         return r.stdout.strip()
@@ -104,8 +109,17 @@ class Adb:
             time.sleep(1)
         raise NeedsUser('Phone did not index the copied video. Its Android media scanner needs device-specific setup; nothing posted.')
 
+    def can_read_videos(self, package):
+        # `am start` cannot attach ClipData, so the URI grant flag does not reach
+        # the app: it must hold its own Photos and videos permission.
+        dump=self.shell('dumpsys','package',package)
+        return any(re.search(p+r': granted=true',dump) for p in
+                   (r'android\.permission\.READ_MEDIA_VIDEO',r'android\.permission\.READ_MEDIA_VISUAL_USER_SELECTED',r'android\.permission\.READ_EXTERNAL_STORAGE'))
+
     def share(self, uri, package, component=None):
         if not re.fullmatch(r'content://media/external/video/media/\d+',uri): raise ValueError('Invalid media URI')
+        if not self.can_read_videos(package):
+            raise NeedsUser('Allow "Photos and videos" for '+package+' on the phone (Settings > Apps > Permissions); it cannot open shared clips without it')
         destination=['-p',package]
         if component:
             if not component.startswith(package+'/') or not re.fullmatch(r'[A-Za-z0-9_.$]+/[A-Za-z0-9_.$]+',component):
@@ -137,7 +151,8 @@ def nodes(xml, spec):
         if node.get('enabled','true')=='false' or node.get('visible-to-user','true')=='false': continue
         if not all(node.get(attr,'')==str(spec[key]) for key,attr in keys.items() if key in spec): continue
         if 'text_pattern' in spec and not re.fullmatch(spec['text_pattern'],node.get('text','')): continue
-        if not any(k in spec for k in (*keys,'text_pattern')): raise ValueError('Selector needs an exact attribute')
+        if 'description_pattern' in spec and not re.fullmatch(spec['description_pattern'],node.get('content-desc','')): continue
+        if not any(k in spec for k in (*keys,'text_pattern','description_pattern')): raise ValueError('Selector needs an exact attribute')
         m=re.fullmatch(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]',node.get('bounds',''))
         if not m: continue
         x1,y1,x2,y2=map(int,m.groups())
@@ -148,6 +163,11 @@ def nodes(xml, spec):
         if not isinstance(index,int) or index<0: raise ValueError('Selector index must be nonnegative')
         return matches[index:index+1]
     return matches
+
+
+def caption_matches(node,text):
+    # Apps render hashtags/mentions as spans and may collapse whitespace.
+    return ' '.join((node.get('text') or '').split())==' '.join(text.split())
 
 
 class PhoneUI:
@@ -162,14 +182,47 @@ class PhoneUI:
             import uiautomator2 as u2
             device=u2.connect(adb.serial)
         self.d=device
+        if not self.d.info.get('screenOn'):
+            # Waking the display is harmless; unlocking is always left to the user.
+            try: self.d.screen_on();time.sleep(1)
+            except Exception: pass
         if not self.d.info.get('screenOn'): raise NeedsUser('Phone screen is off; unlock it yourself before posting')
+        if self.locked(): raise NeedsUser('Phone is on the lock screen; unlock it yourself (the uploader never enters a PIN)')
+
+    def restore_keyboard(self):
+        """uiautomator2 switches to its own keyboard to type captions; give the
+        phone back its normal keyboard afterwards."""
+        try:
+            current=self.adb.shell('settings','get','secure','default_input_method').strip()
+            if not current.startswith('com.github.uiautomator'): return
+            choices=[l.strip() for l in self.adb.shell('ime','list','-s').splitlines()
+                     if l.strip() and not l.startswith('com.github.uiautomator') and 'voice' not in l.lower()]
+            if choices: self.adb.shell('ime','set',choices[0])
+        except Exception: pass
+
+    def current_package(self):
+        # uiautomator2 occasionally fails to parse a dumpsys snapshot; retry.
+        for tries in range(3):
+            try: return self.d.app_current().get('package')
+            except Exception:
+                if tries==2: raise
+                time.sleep(.5)
+
+    def locked(self):
+        try: return 'isKeyguardShowing=true' in self.adb.shell('dumpsys','window')
+        except Exception: return False
+
+    def fresh_start(self):
+        """Close any composer/viewer left by an earlier stopped run. Pre-Post only."""
+        self.d.app_stop(self.package)
+        time.sleep(1)
 
     def xml(self):
         # Account switches can briefly have no foreground package while the app
         # relaunches. Wait only on package metadata; never capture another app,
         # a login provider, or the system permission window during that gap.
         deadline=time.monotonic()+3
-        while self.d.app_current().get('package')!=self.package:
+        while self.current_package()!=self.package:
             if time.monotonic()>=deadline:
                 raise NeedsUser('Open the intended app first. Login, system and other app screens are not captured or operated.')
             time.sleep(.2)
@@ -222,7 +275,7 @@ class PhoneUI:
             if signature is not None and signature==previous:return node
             previous=signature
             time.sleep(.3)
-        raise NeedsUser('Account chooser did not settle at '+label)
+        raise NeedsUser('Screen did not settle at '+label)
 
     def wait(self,name,seconds=30):
         deadline=time.monotonic()+seconds
@@ -234,11 +287,29 @@ class PhoneUI:
 
     def own_profile(self):
         self.d.app_start(self.package)
-        self.tap_node(self.wait('profile_tab'))
+        try: tab=self.wait('profile_tab',12)
+        except NeedsUser:
+            # A post viewer/share sheet can hide the tab bar; step back out.
+            for _ in range(3):
+                self.d.press('back');time.sleep(.7)
+                tab=self.select('profile_tab',optional=True)
+                if tab is not None: break
+            else: raise NeedsUser('Timed out at profile_tab')
+        self.tap_node(tab)
         self.wait('own_profile')
+        # A "Continue editing this post?" banner (left by closing a composer)
+        # hides the profile header. Open that draft and back straight out.
+        time.sleep(1)
+        banner=self.select('resume_draft',optional=True)
+        if banner is not None:
+            self.tap_node(banner);time.sleep(3)
+            self.d.press('back');time.sleep(2)
+            self.tap_node(self.wait('profile_tab',10))
+            self.wait('own_profile')
 
     def current_handle(self):
-        node=self.select('identity')
+        # The profile header renders after the tab bar; give it a moment.
+        node=self.wait('identity',8)
         return handle(node.get('text') or node.get('content-desc'))
 
     def verify_account(self, expected, switch=True):
@@ -246,10 +317,26 @@ class PhoneUI:
         if self.current_handle()!=handle(expected):
             if not switch: raise NeedsUser('Wrong account is signed in')
             self.tap('switch_account')
-            choice=self.stable_find([{'text':expected.lstrip('@')},{'text':'@'+expected.lstrip('@')}],'exact account in switcher')
+            names=[expected.lstrip('@'),'@'+expected.lstrip('@')]
+            # The switcher can show an internal placeholder ("user123...") for
+            # an account; a configured label maps it. Identity is still
+            # confirmed by the exact handle on the profile afterwards.
+            label=getattr(self,'switcher_labels',{}).get(handle(expected))
+            if label: names.append(label)
+            choice=self.stable_find([{'text':n} for n in names],'exact account in switcher')
             self.tap_node(choice)
-            deadline=time.monotonic()+25
+            deadline=time.monotonic()+45  # TikTok relaunches through a splash screen
+            nudge=time.monotonic()+12
             while time.monotonic()<deadline:
+                if time.monotonic()>nudge:
+                    # Promo sheets ("Your avatar, your style"...) can cover the
+                    # header after a switch: profile open but handle hidden.
+                    screen=self.xml()
+                    covered=self.select('identity',xml=screen,optional=True) is None and (
+                        self.select('own_profile',xml=screen,optional=True) is not None or
+                        self.select('profile_tab',xml=screen,optional=True) is None)
+                    if covered: self.d.press('back');time.sleep(1)
+                    nudge=time.monotonic()+10
                 try:
                     if self.current_handle()==handle(expected): break
                 except NeedsUser: pass
@@ -259,6 +346,9 @@ class PhoneUI:
                 profile=self.select('profile_tab',optional=True)
                 if profile is not None and self.select('own_profile',optional=True) is None:
                     self.tap_node(profile)
+                banner=self.select('resume_draft',optional=True) if hasattr(self,'app') else None
+                if banner is not None:
+                    self.tap_node(banner);time.sleep(3);self.d.press('back');time.sleep(2)
                 time.sleep(.5)
             else: raise NeedsUser('Account switch did not confirm the expected handle')
         self.wait('own_profile')
@@ -267,17 +357,39 @@ class PhoneUI:
     def read_latest_link(self, expected, *, expected_caption=None, allow_empty=False):
         self.verify_account(expected,switch=False)
         xml=self.xml()
-        if allow_empty and self.select('empty_profile',xml=xml,optional=True) is not None: return None
-        self.tap('first_post')
-        self.wait('post_caption')
+        if allow_empty:
+            # Baseline only: an empty/new profile (or one whose grid control is
+            # not calibrated yet) has no previous top post. The new post must
+            # still match this clip's unique caption and an unused link.
+            if self.select('empty_profile',xml=xml,optional=True) is not None: return None
+            if self.select('first_post',xml=xml,optional=True) is None: return None
+        else:
+            # Right after posting the profile is often still cached (empty
+            # grid). Pull to refresh until the new tile appears.
+            deadline=time.monotonic()+75
+            while self.select('first_post',xml=xml,optional=True) is None:
+                if time.monotonic()>deadline: raise NeedsUser('Missing first_post after refreshing; inspect the app')
+                w,h=self.d.window_size()
+                # Grid may sit below a tall header: look further down first,
+                # then pull to refresh from the top and try again.
+                self.d.swipe(w//2,int(h*.75),w//2,int(h*.4),.35);time.sleep(1.5)
+                xml=self.xml()
+                if self.select('first_post',xml=xml,optional=True) is not None: break
+                self.d.swipe(w//2,int(h*.3),w//2,int(h*.85),.25);time.sleep(.3)
+                self.d.swipe(w//2,int(h*.3),w//2,int(h*.85),.35);time.sleep(4)
+                xml=self.xml()
+        self.tap_node(self.stable_find(self.app['selectors']['first_post'],'first_post'))
+        time.sleep(2.5)
+        node=self.find_post_caption()
         if expected_caption is not None:
-            node=self.select('post_caption')
             text=' '.join((node.get('text') or node.get('content-desc') or '').split())
             if ' '.join(expected_caption.split()) not in text:
                 raise NeedsUser('Newest post caption does not match this clip; submission remains uncertain')
         self.tap('share_post')
         self.d.clipboard=''
-        self.tap_node(self.wait('copy_link'))
+        self.wait('copy_link')
+        # The share sheet slides up; tap Copy link only once it has settled.
+        self.tap_node(self.stable_find(self.app['selectors']['copy_link'],'copy_link'))
         # Read only after the app's explicit Copy link action. A previous
         # clipboard value cannot be accepted as new publication evidence.
         deadline=time.monotonic()+10
@@ -298,8 +410,29 @@ class PhoneUI:
                 except NeedsUser:
                     pass
                 return link
-            except ValueError: time.sleep(.5)
+            except ValueError:
+                time.sleep(.5)
+                if not value and time.monotonic()>deadline-6:
+                    # Tap did not register: retry Copy link once (idempotent).
+                    again=self.select('copy_link',optional=True)
+                    if again is not None: self.tap_node(again);deadline=time.monotonic()+6
         raise NeedsUser('The app did not expose a full public post link; inspect and reconcile manually')
+
+    def find_post_caption(self):
+        """The caption sits below the video and is truncated with "more"."""
+        for _ in range(5):
+            screen=self.xml()
+            more=self.select('caption_more',xml=screen,optional=True)
+            if more is not None:
+                self.tap_node(more);time.sleep(1);screen=self.xml()
+                node=self.select('post_caption',xml=screen,optional=True)
+                if node is not None: return node
+                continue
+            node=self.select('post_caption',xml=screen,optional=True)
+            if node is not None and not (node.get('text') or '').rstrip().endswith('…'): return node
+            w,h=self.d.window_size()
+            self.d.swipe(w//2,int(h*.68),w//2,int(h*.45),.3);time.sleep(1.2)
+        raise NeedsUser('Timed out at post_caption')
 
     def prepare(self, expected, uri, text):
         self.verify_account(expected)
@@ -307,26 +440,49 @@ class PhoneUI:
         deadline=time.monotonic()+90
         steps=0
         while time.monotonic()<deadline:
-            if self.d.app_current().get('package')!=self.package:
+            if self.current_package()!=self.package:
                 raise NeedsUser('Android opened a chooser/permission screen; choose the intended app manually and calibrate it')
-            editor=self.select('caption',optional=True)
+            screen=self.xml()
+            # One-time informational sheets (e.g. Instagram's reel download
+            # notice) cover the composer; close them with their own button.
+            notice=self.select('dismiss',xml=screen,optional=True)
+            if notice is not None:
+                self.tap_node(notice);time.sleep(1);continue
+            editor=self.select('caption',xml=screen,optional=True)
             if editor is not None:
-                self.tap_node(editor)
-                self.d.send_keys(text,clear=True)
+                self.focus_caption()
+                # Trailing space ends the final #hashtag so suggestion lists
+                # close and stop covering the Post button.
+                self.d.send_keys(text+' ',clear=True)
                 self.d.hide_keyboard()
+                time.sleep(.5)
                 updated=self.select('caption')
-                if ' '.join(updated.get('text','').split())!=' '.join(text.split()):
+                if not caption_matches(updated,text):
                     raise NeedsUser('Caption did not save exactly; no Post tap sent')
                 self.set_public()
                 return
             advanced=False
             for name in ('reels_choice','next'):
-                node=self.select(name,optional=True)
+                node=self.select(name,xml=screen,optional=True)
                 if node is not None:
                     if steps>=4: raise NeedsUser('Composer exceeded its bounded navigation steps')
-                    self.tap_node(node);steps+=1;advanced=True;time.sleep(1);break
+                    self.tap_node(node);steps+=1;advanced=True;time.sleep(1.5);break
             if not advanced: time.sleep(.5)
         raise NeedsUser('Composer did not reach the caption screen')
+
+    def focus_caption(self):
+        """Tap the caption box only once it stops moving, and confirm it took focus.
+
+        Composer screens animate in; a tap on a stale position can land on a
+        neighbouring row (e.g. Add location) and type the caption there."""
+        specs=self.app['selectors']['caption']
+        for _ in range(3):
+            self.tap_node(self.stable_find(specs,'caption'))
+            time.sleep(.8)
+            if self.select('caption').get('focused')=='true': return
+            if self.select('caption',optional=True) is None:
+                self.d.press('back');time.sleep(1)  # left the composer; step back
+        raise NeedsUser('Caption box did not take focus; no text typed elsewhere was posted')
 
     def set_public(self):
         if self.select('public_selected',optional=True) is None:
@@ -337,15 +493,15 @@ class PhoneUI:
         self.wait('public_selected',15)
 
     def assert_composer(self, expected, text):
-        if self.d.app_current().get('package')!=self.package: raise NeedsUser('Foreground app changed before Post')
-        self.xml()
-        identity=self.select('composer_identity',optional=True)
+        if self.current_package()!=self.package: raise NeedsUser('Foreground app changed before Post')
+        screen=self.xml()
+        identity=self.select('composer_identity',xml=screen,optional=True)
         if identity is not None and handle(identity.get('text') or identity.get('content-desc'))!=handle(expected):
             raise NeedsUser('Composer account differs from the verified profile')
-        node=self.select('caption')
-        if ' '.join(node.get('text','').split())!=' '.join(text.split()): raise NeedsUser('Caption changed before Post')
-        self.select('public_selected')
-        self.select('publish')
+        node=self.select('caption',xml=screen)
+        if not caption_matches(node,text): raise NeedsUser('Caption changed before Post')
+        self.select('public_selected',xml=screen)
+        self.select('publish',xml=screen)
 
     def submit(self):
         # Exactly one attempt. Never retry this tap after a timeout or disconnect.
@@ -354,9 +510,21 @@ class PhoneUI:
 
     def wait_submission(self, seconds=180):
         deadline=time.monotonic()+seconds
+        confirmed=False
         while time.monotonic()<deadline:
-            self.xml()
-            if self.select('submission_complete',optional=True) is not None: return
+            try:
+                if (self.current_package() or '').endswith('permissioncontroller'):
+                    # Post-upload "allow contacts" style prompts: Back = Don't allow.
+                    self.d.press('back');time.sleep(1)
+            except Exception: pass
+            try: screen=self.xml()
+            except NeedsUser: screen=None  # app briefly backgrounded while uploading
+            if screen and self.select('submission_complete',xml=screen,optional=True) is not None: return
+            if screen and not confirmed:
+                # Some versions follow the composer button with one final Share
+                # sheet. Part of the same single submission; tapped at most once.
+                confirm=self.select('publish_confirm',xml=screen,optional=True)
+                if confirm is not None: self.tap_node(confirm);confirmed=True
             toast=self.d.toast.get_message(wait_timeout=.5,default='') or ''
             if any(s in toast.lower() for s in ('video posted','post shared','reel shared','your video has been uploaded')): return
             time.sleep(1)

@@ -7,20 +7,41 @@ are required. YouTube continues using its existing Chrome uploader.
 
 ## Current validation
 
-The queue, duplicate protection, wrong-account rejection, three-per-day cap,
-preflight handling and uncertain submissions have automated regression tests.
-The connected Samsung SM-A426U has been detected over authorized USB; TikTok
-46.8.3 was detected. At initial setup Instagram was not installed.
+2026-12-07: both apps calibrated on the Samsung SM-A426U (Android 13) and one
+real test post published per app through the full native flow:
 
-Subsequent live setup verified the exact own-profile handles for eight Instagram
-and four TikTok clip accounts, including automatic account switching. The local
-inventory is `data/android-upload/phone-accounts.json`; personal accounts are not
-added to posting settings. Twenty-two regression tests now cover selector
-stability, account-switch returns to the feed, brief foreground handoffs, and
-exported share-component validation as well as the original queue safeguards.
-Opening one queued video reached Instagram's Reels editor permission prompt;
-no native post has yet been attempted or confirmed. Posting remains disabled
-until the phone permissions, caption controls and real publication test finish.
+- Instagram 457.0.0.55.73, gta6clipsdaily5hq: https://www.instagram.com/reel/DgrGM3XOxoy/
+- TikTok 46.8.3, gta_clips2qw: https://www.tiktok.com/@gta_clips2qw/video/7716780490333621527/
+
+Both needed a one-time step mid-run (Instagram's "About Reels" Share sheet;
+TikTok's after-post contacts prompt). The uploader handles both now, but the
+two tests were reconciled from their verified links rather than recorded
+automatically. Selectors changed during calibration, so those two still need
+one more test under the final settings before `enable`.
+
+2026-12-08: automatic tests passed and posting was switched ON for:
+
+- Instagram gta6-6 (gta6clipsdaily6hq): https://www.instagram.com/reel/DgrIgClR9sr/
+- TikTok gta6-4 (gta_clips_45): https://www.tiktok.com/@gta_clips_45/video/7716785588841532685/
+
+TikTok held that video for review for about an hour; it has no share link
+until it is public. The scheduler now rechecks held submissions every 30
+minutes for 48 hours (`recheck` runs it on demand) and records them once the
+exact-caption post is public. It never re-uploads. 27 regression tests pass.
+
+TikTok's account switcher can show an internal placeholder ("user123...")
+instead of the handle. `accounts.SET.tiktok.switcher_label` maps it; the
+profile handle is still checked exactly after switching.
+
+Things learned on this phone:
+
+- TikTok needs Android's "Photos and videos" permission (`READ_MEDIA_VIDEO`);
+  without it TikTok silently closes the share. The uploader now checks first.
+- "Stay awake while charging" is on (`svc power stayon usb`) so the screen does
+  not lock mid-run. A locked phone gives a clear "unlock it yourself" stop.
+- Killing a TikTok composer leaves a private draft and a "Continue editing this
+  post?" banner; `resume_draft` clears the banner. Drafts can be deleted in TikTok.
+- TikTok rotates between two profile layouts; selectors cover both.
 
 Native app selectors must be calibrated and one actual post verified on each
 app before enabling its destinations. The default controls are starting points,
@@ -96,7 +117,7 @@ the posting/profile screens relevant to this tool.
 
 `android-upload.json` > `apps` > platform > `selectors` contains alternative exact
 selectors. Supported keys are `text`, `description`, `resource_id`, `class`,
-`package`, `text_pattern` (full regex), and an optional zero-based `index` for
+`package`, `text_pattern` / `description_pattern` (full regex), and an optional zero-based `index` for
 known ordered collections such as a profile's post grid. Without `index`, two
 matches are an error; the uploader never chooses a guessed publishing button.
 
@@ -110,7 +131,10 @@ Calibrate `profile_tab`, `own_profile`, `identity` (actual handle, not display
 name), `switch_account`, `empty_profile`, `first_post`, `post_caption`,
 `share_post`, `copy_link`, `caption`, `reels_choice` (Instagram), `next`,
 `audience`, `everyone_option`, `audience_done`, `public_selected`, `publish`,
-and `submission_complete`. The initial `first_post`, `post_caption` and
+and `submission_complete`. Optional helpers: `dismiss` (one-time notices over
+the composer), `publish_confirm` (a follow-up Share sheet, tapped at most once
+as part of the same submission), `resume_draft` and `caption_more` (expands a
+truncated caption before it is matched). The initial `first_post`, `post_caption` and
 `share_post` controls intentionally have no guessed obfuscated IDs. On a new
 profile the empty-state marker must be positively detected.
 

@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from gta_clips.android_queue import AndroidQueue, caption, post_url
 from gta_clips.android_device import Adb, NeedsUser, PhoneUI, nodes
-from gta_clips.android_upload import initialize, publish_one, set_enabled, replay_receipts
+from gta_clips.android_upload import initialize, publish_one, set_enabled, replay_receipts, recheck_held
 
 NOTE='''Channel: Test
 
@@ -100,6 +100,19 @@ class AndroidTests(unittest.TestCase):
         with self.assertRaises(NeedsUser):set_enabled(self.q,'set1','instagram',True)
         self.assertEqual(self.q.readiness('set1','tiktok',scheduled=False),'waiting for interval/daily limit')
 
+    def test_held_submission_is_confirmed_later_without_reuploading(self):
+        phone=FakePhone(fail='receipt')
+        r=publish_one(self.q,'set1','tiktok',publish=True,phone_factory=lambda *_:(FakeAdb(),phone))
+        self.assertEqual(r['status'],'needs review')
+        adb=FakeAdb();adb.push_video=lambda _:self.fail('Recheck must never upload')
+        later=FakePhone();later.reads=1  # next read returns the public link
+        found=recheck_held(self.q,phone_factory=lambda *_:(adb,later))
+        self.assertEqual(found[0]['url'],'https://www.tiktok.com/@correct/video/12345/')
+        self.assertEqual(later.post_taps,0)
+        with self.q.db() as db:self.assertEqual(db.execute('SELECT state FROM posts').fetchone()[0],'posted')
+        # Rate limited: a second pass right away does nothing.
+        self.assertEqual(recheck_held(self.q,phone_factory=lambda *_:self.fail('too soon')),[])
+
     def test_wrong_handle_publication_link_is_not_marked_success(self):
         phone=FakePhone(link='https://www.tiktok.com/@somebodyelse/video/12345/')
         r=publish_one(self.q,'set1','tiktok',publish=True,phone_factory=lambda *_:(FakeAdb(),phone))
@@ -154,7 +167,7 @@ class SelectorTests(unittest.TestCase):
         def shell(*args,**kw):
             calls.append(args)
             return component if args[0]=='cmd' else 'Starting: Intent'
-        adb.shell=shell
+        adb.shell=shell;adb.can_read_videos=lambda package:True
         adb.share('content://media/external/video/media/123','com.instagram.android',component)
         self.assertEqual(calls[-1][-2:],('-n',component))
         self.assertIn('--grant-read-uri-permission',calls[-1])
@@ -163,10 +176,17 @@ class SelectorTests(unittest.TestCase):
     def test_missing_share_component_never_launches_an_alternative_destination(self):
         adb=Adb.__new__(Adb);calls=[]
         adb.shell=lambda *args,**kw:calls.append(args) or 'other/activity'
+        adb.can_read_videos=lambda package:True
         with self.assertRaises(NeedsUser):
             adb.share('content://media/external/video/media/123','com.instagram.android','com.instagram.android/RemovedActivity')
         self.assertEqual(len(calls),1)
         self.assertEqual(calls[0][0],'cmd')
+
+    def test_share_stops_when_app_cannot_read_videos(self):
+        adb=Adb.__new__(Adb);calls=[]
+        adb.shell=lambda *args,**kw:calls.append(args) or 'android.permission.READ_MEDIA_VIDEO: granted=false'
+        with self.assertRaises(NeedsUser):adb.share('content://media/external/video/media/123','com.zhiliaoapp.musically')
+        self.assertFalse([c for c in calls if c[0]=='am'])
 
     def test_temporary_account_switch_handoff_waits_without_capturing_other_apps(self):
         class Device:
@@ -215,6 +235,37 @@ class SelectorTests(unittest.TestCase):
             def dump_hierarchy(self):raise AssertionError('Must not inspect another app/login screen')
         phone=PhoneUI.__new__(PhoneUI);phone.d=Device();phone.package='com.instagram.android'
         with self.assertRaises(NeedsUser):phone.xml()
+
+    def test_description_pattern_separates_share_from_like(self):
+        xml=('<hierarchy><node resource-id="a:id/g65" content-desc="Like video. 0 likes" bounds="[0,0][10,10]"/>'
+             '<node resource-id="a:id/g65" content-desc="Share video.  shares" bounds="[0,20][10,30]"/></hierarchy>')
+        found=nodes(xml,{'resource_id':'a:id/g65','description_pattern':'Share video.*'})
+        self.assertEqual([n.get('bounds') for n in found],['[0,20][10,30]'])
+
+    def test_caption_is_typed_only_after_the_box_takes_focus(self):
+        phone=PhoneUI.__new__(PhoneUI);taps=[]
+        phone.app={'selectors':{'caption':[{'text':'c'}]}}
+        phone.stable_find=lambda specs,label:'box'
+        phone.tap_node=lambda node:taps.append(node)
+        phone.select=lambda name,optional=False,xml=None:{'focused':'false'}
+        phone.d=type('D',(),{'press':lambda self,k:None})()
+        with patch('gta_clips.android_device.time.sleep'):
+            with self.assertRaises(NeedsUser):phone.focus_caption()
+        self.assertEqual(len(taps),3)
+
+    def test_truncated_post_caption_is_expanded_before_matching(self):
+        phone=PhoneUI.__new__(PhoneUI);taps=[]
+        full={'text':'me Title Body less'}
+        state={'expanded':False}
+        phone.xml=lambda:'x'
+        def select(name,xml=None,optional=False):
+            if name=='caption_more':return None if state['expanded'] else {'text':'me Title…more'}
+            return full if state['expanded'] else {'text':'me Title…more'}
+        phone.select=select
+        phone.tap_node=lambda node:(taps.append(node),state.update(expanded=True))
+        with patch('gta_clips.android_device.time.sleep'):
+            self.assertIs(phone.find_post_caption(),full)
+        self.assertEqual(len(taps),1)
 
     def test_keyboard_and_system_nodes_are_excluded(self):
         class Device:
