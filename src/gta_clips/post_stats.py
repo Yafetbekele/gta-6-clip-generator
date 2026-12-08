@@ -27,6 +27,9 @@ SETTLED_SECONDS = 60 * 86400
 
 PATTERNS = {
     "youtube": re.compile(r"(?:youtube\.com/(?:shorts/|watch\?v=)|youtu\.be/)([\w-]{6,})"),
+    # Read from the phone's profile screens (android_views), not an API.
+    "instagram": re.compile(r"instagram\.com/(?:reels?|p)/([\w-]{5,})"),
+    "tiktok": re.compile(r"tiktok\.com/@[\w.]+/video/(\d+)"),
 }
 
 
@@ -42,7 +45,7 @@ def parse_url(url: str) -> tuple[str, str] | None:
 def record(config: Config, url: str, clip_id: str, source: str = "manual") -> tuple[str, str]:
     parsed = parse_url(url)
     if parsed is None:
-        raise ValueError("Give a YouTube post link")
+        raise ValueError("Give a YouTube, Instagram or TikTok post link")
     with connect(config.paths.database) as db:
         clip = db.execute("SELECT account FROM clips WHERE id=?", (clip_id,)).fetchone()
         if clip is None:

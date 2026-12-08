@@ -11,6 +11,7 @@ import time
 
 from .android_queue import AndroidQueue, PLATFORMS, atomic_json, caption, handle
 from .android_device import Adb, PhoneUI, NeedsUser
+from .android_views import collect_views
 from .db import worker_lock, WorkerBusy
 
 
@@ -243,6 +244,11 @@ def tick(path,publish=True):
             current=AndroidQueue(path)
             if not current.config.get('enabled'): break
             results.append(publish_one(current,account,platform,publish=publish,scheduled=True))
+        # Posting comes first; then read one account's view counts if any are due.
+        current=AndroidQueue(path)
+        if current.config.get('enabled') and current.config.get('read_views',True):
+            with device_lock(current):
+                collect_views(current,connect)
     report(AndroidQueue(path))
     return results
 
@@ -263,6 +269,8 @@ def main():
     sub=parser.add_subparsers(dest='command',required=True)
     init=sub.add_parser('init');init.add_argument('--source',type=Path,default=Path('browser-upload.json'));init.add_argument('--serial',default='')
     for name in ('doctor','status','start','stop','tick','watch','recheck'): sub.add_parser(name)
+    views=sub.add_parser('views',help='Read view counts from the phone now (all accounts, or one)')
+    views.add_argument('account',nargs='?');views.add_argument('platform',nargs='?',choices=PLATFORMS)
     serial=sub.add_parser('device');serial.add_argument('serial')
     for name in ('verify','capture','preview','publish','enable','disable','resume','reconcile','handle','transfer-test','inspect-composer'):
         p=sub.add_parser(name);p.add_argument('account');p.add_argument('platform',choices=PLATFORMS)
@@ -300,6 +308,11 @@ def main():
     if args.command=='recheck':
         with device_lock(queue):print(json.dumps(recheck_held(queue,force=True),indent=2))
         return
+    if args.command=='views':
+        only=(args.account,args.platform) if args.account and args.platform else None
+        with device_lock(queue):
+            result=collect_views(queue,connect,force=True,limit=100,only=only)
+        print(json.dumps(result,indent=2));return
     if args.command=='tick':print(json.dumps(tick(args.settings),indent=2));return
     if args.command=='watch':
         with worker_lock(queue.state,'android-watch'):

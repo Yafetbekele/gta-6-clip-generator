@@ -287,6 +287,10 @@ class PhoneUI:
 
     def own_profile(self):
         self.d.app_start(self.package)
+        # A cold start (after fresh_start) can take several seconds to come to the
+        # front; until then the previous app is showing and must not be read.
+        deadline=time.monotonic()+20
+        while self.current_package()!=self.package and time.monotonic()<deadline: time.sleep(.5)
         try: tab=self.wait('profile_tab',12)
         except NeedsUser:
             # A post viewer/share sheet can hide the tab bar; step back out.
@@ -385,7 +389,25 @@ class PhoneUI:
             text=' '.join((node.get('text') or node.get('content-desc') or '').split())
             if ' '.join(expected_caption.split()) not in text:
                 raise NeedsUser('Newest post caption does not match this clip; submission remains uncertain')
-        self.tap('share_post')
+        link=self.copy_post_link()
+        # Copy link may leave a share sheet or a post viewer open. Exit
+        # those before the next account, without making verified link
+        # evidence depend on a cosmetic navigation step succeeding.
+        try:
+            for _ in range(3):
+                if self.select('own_profile',optional=True) is not None: break
+                tab=self.select('profile_tab',optional=True)
+                if tab is not None:
+                    self.tap_node(tab);break
+                self.d.press('back');time.sleep(.5)
+        except NeedsUser:
+            pass
+        return link
+
+    def copy_post_link(self,share=None):
+        """The open post's public link, through the app's own Share > Copy link."""
+        if share is None: self.tap('share_post')
+        else: self.tap_node(self.find(share,label='share'))
         self.d.clipboard=''
         self.wait('copy_link')
         # The share sheet slides up; tap Copy link only once it has settled.
@@ -396,20 +418,7 @@ class PhoneUI:
         while time.monotonic()<deadline:
             value=str(self.d.clipboard or '').strip()
             try:
-                link=resolve_post_link(self.app['platform'],value)
-                # Copy link may leave a share sheet or a post viewer open. Exit
-                # those before the next account, without making verified link
-                # evidence depend on a cosmetic navigation step succeeding.
-                try:
-                    for _ in range(3):
-                        if self.select('own_profile',optional=True) is not None: break
-                        tab=self.select('profile_tab',optional=True)
-                        if tab is not None:
-                            self.tap_node(tab);break
-                        self.d.press('back');time.sleep(.5)
-                except NeedsUser:
-                    pass
-                return link
+                return resolve_post_link(self.app['platform'],value)
             except ValueError:
                 time.sleep(.5)
                 if not value and time.monotonic()>deadline-6:

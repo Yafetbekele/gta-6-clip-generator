@@ -187,6 +187,35 @@ To record a manually verified existing post (no re-upload):
 Use `resume SET PLATFORM` only for a preflight pause. An uncertain submission must
 be reconciled first. This prevents a failed confirmation from creating duplicates.
 
+## View tracking
+
+Instagram and TikTok have no API access here, so their views are read from the
+phone itself (`src/gta_clips/android_views.py`). This is read-only: nothing is
+posted, liked or edited.
+
+- After each scheduled check's posting, one due account is read. Each account
+  signed in on the phone (listed in `data/android-upload/phone-accounts.json`)
+  is read every 6 hours, or 12 hours after a failed read. `"read_views": false`
+  in `android-upload.json` turns this off. **Stop** (posting OFF) also stops it.
+- For each account the reader opens the own profile (Instagram: the Reels tab).
+  It reads the play count shown on each of the newest 9 tiles, opens each tile
+  for its like count and copies its link through Share > Copy link, so every
+  count is tied to an exact post.
+- Snapshots go to `post_stats` in `data/state.sqlite3`, next to the YouTube
+  numbers. Posts the uploader made keep their clip; other posts on the profile are
+  added as "Clip not matched". The view tracking page shows Instagram and TikTok
+  again, and each account's last read is in its Collector status.
+- Abbreviated counts (`12.3K`) are stored expanded (12300); the apps show nothing
+  more exact. A profile whose grid can't be found is reported as a failure, never
+  stored as zero.
+- The screens it reads live under a separate `views` key (defaults in the code),
+  not under `apps`. Changing them does not invalidate the posting tests.
+
+```powershell
+.venv\Scripts\python.exe -m gta_clips.android_upload views
+.venv\Scripts\python.exe -m gta_clips.android_upload views gta6-6 instagram
+```
+
 ## Commands
 
 ```powershell

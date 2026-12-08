@@ -31,7 +31,7 @@ def write_file(path, value):
 
 
 # Only these platforms are shown. Rows kept from retired platforms stay in the JSON downloads.
-PLATFORM_NAMES = {'youtube': 'YouTube'}
+PLATFORM_NAMES = {'youtube': 'YouTube', 'instagram': 'Instagram', 'tiktok': 'TikTok'}
 
 
 def banned_platforms(options):

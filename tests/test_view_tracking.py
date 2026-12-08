@@ -48,10 +48,10 @@ class TrackingExportTests(unittest.TestCase):
                 INSERT INTO clips VALUES('c2','Old platform moment');
                 INSERT INTO clips VALUES('c3','Live moment');
                 INSERT INTO posts VALUES('youtube','abcdefghijk','c1','gta6-1','');
-                INSERT INTO posts VALUES('instagram','Old1','c2','gta6-2','https://www.instagram.com/old/reel/Old1/');
+                INSERT INTO posts VALUES('facebook','Old1','c2','gta6-2','https://www.facebook.com/reel/Old1/');
                 INSERT INTO posts VALUES('youtube','defghijklmn','c3','gta6-2','https://youtube.com/shorts/defghijklmn');
                 INSERT INTO post_stats VALUES('youtube','abcdefghijk',1,5000,NULL,NULL);
-                INSERT INTO post_stats VALUES('instagram','Old1',1,4000,NULL,NULL);
+                INSERT INTO post_stats VALUES('facebook','Old1',1,4000,NULL,NULL);
                 INSERT INTO post_stats VALUES('youtube','defghijklmn',1,120,3,0);''')
             db.close()
             folder = export_tracking(settings)

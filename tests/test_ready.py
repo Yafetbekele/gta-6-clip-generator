@@ -187,8 +187,9 @@ class PostLinkTest(unittest.TestCase):
     def test_links_are_parsed(self):
         self.assertEqual(parse_url("https://www.youtube.com/shorts/AbC_123-xy"), ("youtube", "AbC_123-xy"))
         self.assertEqual(parse_url("https://youtu.be/AbC_123-xy"), ("youtube", "AbC_123-xy"))
-        # Links to retired platforms are no longer recorded.
-        self.assertIsNone(parse_url("https://www.tiktok.com/@gta_clips/video/7311111111111"))
+        # Instagram/TikTok views are read on the phone (android_views).
+        self.assertEqual(parse_url("https://www.tiktok.com/@gta_clips/video/7311111111111"), ("tiktok", "7311111111111"))
+        self.assertEqual(parse_url("https://www.instagram.com/reel/DgrIgClR9sr/"), ("instagram", "DgrIgClR9sr"))
         self.assertIsNone(parse_url("https://example.com/video/1"))
 
 
