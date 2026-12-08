@@ -210,15 +210,23 @@ def show_grid(phone, view):
     return found
 
 
+def shape(grid):
+    """Tile arrangement independent of scroll: Instagram brings the grid back a
+    little lower after a reel is closed, with the same tiles in the same order."""
+    boxes = [_bounds(n) for n in grid]
+    top = boxes[0][1] if boxes else 0
+    return [(x0, y0 - top, x1, y1 - top) for x0, y0, x1, y1 in boxes]
+
+
 def read_profile_posts(phone, view, limit=MAX_POSTS):
     """[{url, views, likes, comments}] for the newest own posts, newest first."""
     grid = show_grid(phone, view)
-    layout = [n.get('bounds') for n in grid]
+    layout = shape(grid)
     results = []
     for index in range(min(limit, len(grid))):
         xml = phone.xml()
         current = tiles(phone, view, xml)
-        if [n.get('bounds') for n in current] != layout:
+        if shape(current) != layout:
             logging.info('Profile grid moved after %d posts; keeping those', index)
             break
         tile = current[index]
@@ -229,7 +237,7 @@ def read_profile_posts(phone, view, limit=MAX_POSTS):
             phone.tap_node(tile)
             time.sleep(3)
             screen = phone.xml()
-            if [n.get('bounds') for n in tiles(phone, view, screen)] != layout:
+            if shape(tiles(phone, view, screen)) != layout:
                 break
         else:
             raise NeedsUser('A post tile did not open')
@@ -245,7 +253,7 @@ def read_profile_posts(phone, view, limit=MAX_POSTS):
         results.append({'url': url, 'views': views, 'likes': likes, 'comments': comments})
         for _ in range(4):
             time.sleep(1)
-            if [n.get('bounds') for n in tiles(phone, view, phone.xml())] == layout:
+            if shape(tiles(phone, view, phone.xml())) == layout:
                 break
             phone.d.press('back')
     return results
