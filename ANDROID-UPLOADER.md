@@ -33,6 +33,13 @@ TikTok's account switcher can show an internal placeholder ("user123...")
 instead of the handle. `accounts.SET.tiktok.switcher_label` maps it; the
 profile handle is still checked exactly after switching.
 
+2026-12-08: TikTok auto-updated to 48.0.4, which renamed every obfuscated
+control ID and stopped all TikTok posting at the version check. `verify` now
+opens an updated app so it can record the new version (it used to be blocked by
+the same check). Recalibrated and re-tested; gta6-4 and jynxzi passed. The draft
+banner now has a "Save draft" button, which simply closes it. Turn off Play
+Store auto-update for TikTok and Instagram to avoid surprise recalibrations.
+
 Things learned on this phone:
 
 - TikTok needs Android's "Photos and videos" permission (`READ_MEDIA_VIDEO`);

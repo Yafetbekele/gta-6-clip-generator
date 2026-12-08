@@ -61,13 +61,14 @@ def initialize(path,source,serial=''):
     return path
 
 
-def connect(queue,platform):
+def connect(queue,platform,*,recalibrating=False):
     adb=Adb(queue.config['device'],queue.path.parent)
     serial=adb.require_device()
     if serial!=queue.config['device'].get('serial'):
         raise NeedsUser('Save the exact phone serial in Android settings before verification/posting')
     # Do not manipulate the phone while another account's uploader holds it.
-    phone=PhoneUI(adb,queue.config['apps'][platform])
+    # Only verify/capture may open an updated app: that is how it gets recalibrated.
+    phone=PhoneUI(adb,queue.config['apps'][platform],recalibrating=recalibrating)
     phone.switcher_labels={handle(t['handle']):t['switcher_label'] for p in queue.config['accounts'].values()
                            for name,t in p.items() if name==platform and t.get('handle') and t.get('switcher_label')}
     return adb,phone
@@ -355,7 +356,7 @@ def main():
         return
     if args.command in ('verify','capture'):
         with device_lock(queue):
-            adb,phone=connect(queue,args.platform)
+            adb,phone=connect(queue,args.platform,recalibrating=True)
             if args.command=='verify':
                 phone.verify_account(queue.target(args.account,args.platform)['handle']);queue.mark_verified(args.account,args.platform)
                 queue.config['apps'][args.platform]['calibrated_version']=phone.version

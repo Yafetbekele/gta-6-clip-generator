@@ -171,12 +171,12 @@ def caption_matches(node,text):
 
 
 class PhoneUI:
-    def __init__(self, adb, app, *, device=None):
+    def __init__(self, adb, app, *, device=None, recalibrating=False):
         self.adb,self.app=adb,app
         self.package=app['package']
         self.version=adb.app_version(self.package)
         calibrated=app.get('calibrated_version')
-        if calibrated and calibrated!=self.version:
+        if calibrated and calibrated!=self.version and not recalibrating:
             raise NeedsUser('App updated; verify/calibrate its controls before posting again')
         if device is None:
             import uiautomator2 as u2
@@ -304,12 +304,21 @@ class PhoneUI:
         # A "Continue editing this post?" banner (left by closing a composer)
         # hides the profile header. Open that draft and back straight out.
         time.sleep(1)
-        banner=self.select('resume_draft',optional=True)
-        if banner is not None:
-            self.tap_node(banner);time.sleep(3)
-            self.d.press('back');time.sleep(2)
-            self.tap_node(self.wait('profile_tab',10))
+        if self.clear_draft_banner():
+            if self.select('own_profile',optional=True) is None:
+                self.tap_node(self.wait('profile_tab',10))
             self.wait('own_profile')
+
+    def clear_draft_banner(self):
+        """Dismiss TikTok's "Continue editing this post?" banner. Older builds
+        open the draft from it (back out again); newer ones offer "Save draft",
+        which just closes the banner. The draft stays private either way."""
+        banner=self.select('resume_draft',optional=True) if hasattr(self,'app') else None
+        if banner is None: return False
+        self.tap_node(banner);time.sleep(3)
+        if self.select('own_profile',optional=True) is None and self.select('profile_tab',optional=True) is None:
+            self.d.press('back');time.sleep(2)
+        return True
 
     def current_handle(self):
         # The profile header renders after the tab bar; give it a moment.
@@ -350,9 +359,7 @@ class PhoneUI:
                 profile=self.select('profile_tab',optional=True)
                 if profile is not None and self.select('own_profile',optional=True) is None:
                     self.tap_node(profile)
-                banner=self.select('resume_draft',optional=True) if hasattr(self,'app') else None
-                if banner is not None:
-                    self.tap_node(banner);time.sleep(3);self.d.press('back');time.sleep(2)
+                self.clear_draft_banner()
                 time.sleep(.5)
             else: raise NeedsUser('Account switch did not confirm the expected handle')
         self.wait('own_profile')

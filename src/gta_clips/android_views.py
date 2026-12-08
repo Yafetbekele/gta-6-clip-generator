@@ -48,10 +48,11 @@ DEFAULTS = {
         'empty': [{'resource_id': 'com.zhiliaoapp.musically:id/upload_work'}],  # "Upload" prompt on a profile with no videos
         'tile_offset': 260,  # the count sits at the tile's foot; keep the whole tile on screen
         'views_pattern': NUM,
-        'share': [{'resource_id': 'com.zhiliaoapp.musically:id/g65', 'description_pattern': 'Share video.*'}],
-        'likes': [{'resource_id': 'com.zhiliaoapp.musically:id/g65', 'description_pattern': r'Like video\..*'}],
+        # TikTok renames its obfuscated IDs every release; the spoken labels stay put.
+        'share': [{'description_pattern': 'Share video.*'}],
+        'likes': [{'description_pattern': r'Like video\..*'}],
         'likes_pattern': r'Like video\. ' + NUM + ' likes?',
-        'comments': [{'resource_id': 'com.zhiliaoapp.musically:id/eoe'}],
+        'comments': [{'description_pattern': r'Read or add comments\..*'}],
         'comments_pattern': r'Read or add comments\. ' + NUM + ' comments?',
     },
 }
