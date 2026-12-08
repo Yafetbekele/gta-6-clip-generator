@@ -380,4 +380,12 @@ def collect_views(queue, phone_factory, *, now=None, force=False, limit=1, only=
             atomic_json(marks_path, marks)
             if phone is not None:
                 phone.restore_keyboard()
+    if results:
+        # Rebuild the view tracking page so phone reads show up without waiting
+        # for the YouTube scheduler's next export.
+        try:
+            from .view_tracking import export_tracking
+            export_tracking(queue.source_path)
+        except Exception as exc:
+            logging.warning('View tracking report not refreshed (%s)', type(exc).__name__)
     return results
