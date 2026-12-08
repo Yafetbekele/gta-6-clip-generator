@@ -386,8 +386,11 @@ class PhoneUI:
         time.sleep(2.5)
         node=self.find_post_caption()
         if expected_caption is not None:
-            text=' '.join((node.get('text') or node.get('content-desc') or '').split())
-            if ' '.join(expected_caption.split()) not in text:
+            # Instagram drops the "@" when it renders a mention of a real account
+            # as a link; everything else (title, credit, VOD link) must match.
+            def plain(value): return re.sub(r'(?<!\S)@(?=[A-Za-z0-9_.])','',' '.join(value.split()))
+            text=plain(node.get('text') or node.get('content-desc') or '')
+            if plain(expected_caption) not in text:
                 raise NeedsUser('Newest post caption does not match this clip; submission remains uncertain')
         link=self.copy_post_link()
         # Copy link may leave a share sheet or a post viewer open. Exit
