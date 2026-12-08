@@ -322,7 +322,16 @@ class PhoneUI:
 
     def current_handle(self):
         # The profile header renders after the tab bar; give it a moment.
-        node=self.wait('identity',8)
+        # A profile left scrolled down (e.g. by the view reader) collapses the
+        # header to a name bar without the @handle: scroll back to the top.
+        try: node=self.wait('identity',8)
+        except NeedsUser:
+            if self.select('own_profile',optional=True) is None: raise
+            w,h=self.d.window_size()
+            for _ in range(3):
+                self.d.swipe(w//2,int(h*.35),w//2,int(h*.8),.2);time.sleep(.4)
+            time.sleep(1.5)
+            node=self.wait('identity',8)
         return handle(node.get('text') or node.get('content-desc'))
 
     def verify_account(self, expected, switch=True):

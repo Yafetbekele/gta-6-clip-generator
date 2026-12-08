@@ -244,6 +244,23 @@ class SelectorTests(unittest.TestCase):
             phone.prepare('expected','content://x','caption')
         self.assertEqual(taps,[])
 
+    def test_scrolled_profile_returns_to_top_for_the_handle(self):
+        # A profile left scrolled down shows only a name bar, not the @handle.
+        import xml.etree.ElementTree as ET
+        phone=PhoneUI.__new__(PhoneUI);swipes=[]
+        class Device:
+            def window_size(self):return (720,1520)
+            def swipe(self,*a):swipes.append(a)
+        phone.d=Device()
+        def select(name,xml=None,optional=False):
+            if name=='own_profile':return ET.fromstring('<node text="Edit"/>')
+            if name=='identity' and swipes:return ET.fromstring('<node text="@right_handle"/>')
+            return None
+        phone.select=select
+        with patch('gta_clips.android_device.time.sleep'),patch('gta_clips.android_device.time.monotonic',side_effect=range(0,10000,5)):
+            self.assertEqual(phone.current_handle(),'right_handle')
+        self.assertTrue(swipes)
+
     def test_other_app_screens_are_never_captured(self):
         class Device:
             def app_current(self):return {'package':'com.google.android.gms'}
