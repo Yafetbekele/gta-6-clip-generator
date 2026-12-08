@@ -104,10 +104,18 @@ class Adb:
             time.sleep(1)
         raise NeedsUser('Phone did not index the copied video. Its Android media scanner needs device-specific setup; nothing posted.')
 
-    def share(self, uri, package):
+    def share(self, uri, package, component=None):
         if not re.fullmatch(r'content://media/external/video/media/\d+',uri): raise ValueError('Invalid media URI')
+        destination=['-p',package]
+        if component:
+            if not component.startswith(package+'/') or not re.fullmatch(r'[A-Za-z0-9_.$]+/[A-Za-z0-9_.$]+',component):
+                raise ValueError('Share component must belong to the configured app')
+            available=self.shell('cmd','package','query-activities','--components','-a','android.intent.action.SEND','-t','video/mp4','-p',package)
+            if component not in [line.strip() for line in available.splitlines()]:
+                raise NeedsUser('Calibrated share component is no longer exported by this app; recalibrate before posting')
+            destination=['-n',component]
         output=self.shell('am','start','-a','android.intent.action.SEND','-t','video/mp4',
-                          '--eu','android.intent.extra.STREAM',uri,'--grant-read-uri-permission','-p',package)
+                          '--eu','android.intent.extra.STREAM',uri,'--grant-read-uri-permission',*destination)
         if 'Error:' in output or 'Exception' in output:
             raise NeedsUser('The native app did not accept the share intent; inspect its installed version')
 
@@ -157,8 +165,14 @@ class PhoneUI:
         if not self.d.info.get('screenOn'): raise NeedsUser('Phone screen is off; unlock it yourself before posting')
 
     def xml(self):
-        if self.d.app_current().get('package')!=self.package:
-            raise NeedsUser('Open the intended app first. Login, system and other app screens are not captured or operated.')
+        # Account switches can briefly have no foreground package while the app
+        # relaunches. Wait only on package metadata; never capture another app,
+        # a login provider, or the system permission window during that gap.
+        deadline=time.monotonic()+3
+        while self.d.app_current().get('package')!=self.package:
+            if time.monotonic()>=deadline:
+                raise NeedsUser('Open the intended app first. Login, system and other app screens are not captured or operated.')
+            time.sleep(.2)
         xml=self.d.dump_hierarchy()
         root=ET.fromstring(xml)
         # Exclude keyboard suggestions, notification bars and other windows.
@@ -198,6 +212,18 @@ class PhoneUI:
     def tap(self,name):
         self.tap_node(self.select(name))
 
+    def stable_find(self,specs,label,seconds=10):
+        """Wait for a named row to stop moving before tapping a sliding sheet."""
+        deadline=time.monotonic()+seconds
+        previous=None
+        while time.monotonic()<deadline:
+            node=self.find(specs,optional=True,label=label)
+            signature=tuple(node.get(k,'') for k in ('resource-id','text','content-desc','bounds')) if node is not None else None
+            if signature is not None and signature==previous:return node
+            previous=signature
+            time.sleep(.3)
+        raise NeedsUser('Account chooser did not settle at '+label)
+
     def wait(self,name,seconds=30):
         deadline=time.monotonic()+seconds
         while time.monotonic()<deadline:
@@ -220,13 +246,19 @@ class PhoneUI:
         if self.current_handle()!=handle(expected):
             if not switch: raise NeedsUser('Wrong account is signed in')
             self.tap('switch_account')
-            choice=self.find([{'text':expected.lstrip('@')},{'text':'@'+expected.lstrip('@')}],label='exact account in switcher')
+            choice=self.stable_find([{'text':expected.lstrip('@')},{'text':'@'+expected.lstrip('@')}],'exact account in switcher')
             self.tap_node(choice)
             deadline=time.monotonic()+25
             while time.monotonic()<deadline:
                 try:
                     if self.current_handle()==handle(expected): break
                 except NeedsUser: pass
+                # TikTok may land on For You after changing accounts. Reopen
+                # the own profile rather than expecting the handle on the feed.
+                # The selected account must still pass the exact handle check.
+                profile=self.select('profile_tab',optional=True)
+                if profile is not None and self.select('own_profile',optional=True) is None:
+                    self.tap_node(profile)
                 time.sleep(.5)
             else: raise NeedsUser('Account switch did not confirm the expected handle')
         self.wait('own_profile')
@@ -271,7 +303,7 @@ class PhoneUI:
 
     def prepare(self, expected, uri, text):
         self.verify_account(expected)
-        self.adb.share(uri,self.package)
+        self.adb.share(uri,self.package,self.app.get('share_component'))
         deadline=time.monotonic()+90
         steps=0
         while time.monotonic()<deadline:

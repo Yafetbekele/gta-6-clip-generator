@@ -148,6 +148,67 @@ class AndroidTests(unittest.TestCase):
 
 
 class SelectorTests(unittest.TestCase):
+    def test_share_uses_only_the_observed_exported_app_component(self):
+        adb=Adb.__new__(Adb);calls=[]
+        component='com.instagram.android/com.instagram.share.handleractivity.ReelShareHandlerActivity'
+        def shell(*args,**kw):
+            calls.append(args)
+            return component if args[0]=='cmd' else 'Starting: Intent'
+        adb.shell=shell
+        adb.share('content://media/external/video/media/123','com.instagram.android',component)
+        self.assertEqual(calls[-1][-2:],('-n',component))
+        self.assertIn('--grant-read-uri-permission',calls[-1])
+        with self.assertRaises(ValueError):adb.share('content://media/external/video/media/123','com.instagram.android','other.app/Share')
+
+    def test_missing_share_component_never_launches_an_alternative_destination(self):
+        adb=Adb.__new__(Adb);calls=[]
+        adb.shell=lambda *args,**kw:calls.append(args) or 'other/activity'
+        with self.assertRaises(NeedsUser):
+            adb.share('content://media/external/video/media/123','com.instagram.android','com.instagram.android/RemovedActivity')
+        self.assertEqual(len(calls),1)
+        self.assertEqual(calls[0][0],'cmd')
+
+    def test_temporary_account_switch_handoff_waits_without_capturing_other_apps(self):
+        class Device:
+            def __init__(self):self.calls=0
+            def app_current(self):
+                self.calls+=1
+                return {'package':None if self.calls<3 else 'app.target'}
+            def dump_hierarchy(self):
+                if self.calls<3:raise AssertionError('Must wait before reading the app')
+                return '<hierarchy><node package="app.target" text="Own profile"/></hierarchy>'
+        phone=PhoneUI.__new__(PhoneUI);phone.d=Device();phone.package='app.target'
+        with patch('gta_clips.android_device.time.sleep'):
+            self.assertIn('Own profile',phone.xml())
+
+    def test_account_row_must_settle_before_it_is_selected(self):
+        phone=PhoneUI.__new__(PhoneUI)
+        samples=iter(['<hierarchy><node text="target" bounds="[0,0][100,30]"/></hierarchy>',
+                      '<hierarchy><node text="target" bounds="[0,100][100,130]"/></hierarchy>',
+                      '<hierarchy><node text="target" bounds="[0,100][100,130]"/></hierarchy>'])
+        phone.xml=lambda:next(samples)
+        with patch('gta_clips.android_device.time.sleep'):
+            node=phone.stable_find([{'text':'target'}],'target account')
+        self.assertEqual(node.get('bounds'),'[0,100][100,130]')
+
+    def test_account_switch_can_return_to_profile_from_feed(self):
+        phone=PhoneUI.__new__(PhoneUI)
+        phone.own_profile=lambda:None
+        calls=[]
+        current=iter(['previous',NeedsUser('Handle absent on feed'),'expected','expected'])
+        def identity():
+            value=next(current)
+            if isinstance(value,Exception):raise value
+            return value
+        phone.current_handle=identity
+        phone.tap=lambda name:calls.append(name)
+        phone.stable_find=lambda *a:'account-choice'
+        phone.tap_node=lambda node:calls.append(node)
+        phone.select=lambda name,optional=False:'profile-tab' if name=='profile_tab' else None
+        phone.wait=lambda *a:None
+        with patch('gta_clips.android_device.time.sleep'):phone.verify_account('expected')
+        self.assertEqual(calls,['switch_account','account-choice','profile-tab'])
+
     def test_other_app_screens_are_never_captured(self):
         class Device:
             def app_current(self):return {'package':'com.google.android.gms'}

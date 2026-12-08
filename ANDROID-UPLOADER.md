@@ -12,6 +12,16 @@ preflight handling and uncertain submissions have automated regression tests.
 The connected Samsung SM-A426U has been detected over authorized USB; TikTok
 46.8.3 was detected. At initial setup Instagram was not installed.
 
+Subsequent live setup verified the exact own-profile handles for eight Instagram
+and four TikTok clip accounts, including automatic account switching. The local
+inventory is `data/android-upload/phone-accounts.json`; personal accounts are not
+added to posting settings. Twenty-two regression tests now cover selector
+stability, account-switch returns to the feed, brief foreground handoffs, and
+exported share-component validation as well as the original queue safeguards.
+Opening one queued video reached Instagram's Reels editor permission prompt;
+no native post has yet been attempted or confirmed. Posting remains disabled
+until the phone permissions, caption controls and real publication test finish.
+
 Native app selectors must be calibrated and one actual post verified on each
 app before enabling its destinations. The default controls are starting points,
 not a claim of live compatibility with every version. No accounts are enabled
@@ -35,6 +45,19 @@ by installation or initialization. App updates require renewed calibration.
 The first UI connection may initialize `uiautomator2`'s Android test helper and
 its text-input support. If the phone asks for permissions or login/verification,
 finish that step yourself. The uploader stops at such screens.
+
+The optional `inspect-composer SET PLATFORM` command transfers one exact ready
+clip and opens its composer without typing metadata or tapping Post. It saves
+`composer-inspection.json` for setup/reconciliation. Caption selectors default to
+empty; a generic text box must never be assumed to be the caption editor.
+
+Where an app offers multiple share targets, `apps.PLATFORM.share_component` can
+bind the exact exported component observed during setup. For the installed
+Instagram version, the verified Reels target is
+`com.instagram.android/com.instagram.share.handleractivity.ReelShareHandlerActivity`.
+Before each share the uploader checks that this exact component is still
+advertised by Android for video sharing. It never substitutes Messages or Stories.
+This does not grant camera/media permissions or change Android's default app.
 
 ## Account setup and first test
 

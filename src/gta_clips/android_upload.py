@@ -18,7 +18,7 @@ def default_apps():
     def text(value): return {'text':value}
     def desc(value): return {'description':value}
     def rid(value): return {'resource_id':value}
-    common={'caption':[{'class':'android.widget.EditText'}],
+    common={'caption':[],
             'next':[text('Next'),desc('Next')],
             'public_selected':[text('Everyone'),text('Public')],
             'audience':[text('Who can watch this video'),text('Who can view this post'),text('Audience')],
@@ -211,7 +211,7 @@ def main():
     init=sub.add_parser('init');init.add_argument('--source',type=Path,default=Path('browser-upload.json'));init.add_argument('--serial',default='')
     for name in ('doctor','status','start','stop','tick','watch'): sub.add_parser(name)
     serial=sub.add_parser('device');serial.add_argument('serial')
-    for name in ('verify','capture','preview','publish','enable','disable','resume','reconcile','handle','transfer-test'):
+    for name in ('verify','capture','preview','publish','enable','disable','resume','reconcile','handle','transfer-test','inspect-composer'):
         p=sub.add_parser(name);p.add_argument('account');p.add_argument('platform',choices=PLATFORMS)
         if name=='publish':p.add_argument('--confirm-post',action='store_true',required=True)
         if name=='reconcile':p.add_argument('attempt');p.add_argument('url')
@@ -271,6 +271,18 @@ def main():
             remote,uri=adb.push_video(clip)
             adb.remove_video(remote,uri)
             print('USB transfer and exact MediaStore indexing passed; test phone copy removed. No app opened or post attempted.')
+        return
+    if args.command=='inspect-composer':
+        with device_lock(queue):
+            clip=next(queue.candidates(args.account,args.platform),None)
+            if clip is None:raise NeedsUser('No eligible ready clip for this account set')
+            adb,phone=connect(queue,args.platform)
+            expected=queue.target(args.account,args.platform)['handle']
+            phone.verify_account(expected)
+            remote,uri=adb.push_video(clip)
+            atomic_json(queue.state/'composer-inspection.json',{'account':args.account,'platform':args.platform,'handle':expected,'clip_id':clip.clip_id,'digest':clip.digest,'file':str(clip.file),'phone_file':remote,'media_uri':uri,'caption':caption(clip),'posting_attempted':False})
+            adb.share(uri,phone.package,phone.app.get('share_component'))
+            print('Opened this exact clip for composer calibration. No caption typed; no Post tap sent.')
         return
     if args.command in ('verify','capture'):
         with device_lock(queue):
