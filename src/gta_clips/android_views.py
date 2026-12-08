@@ -126,7 +126,8 @@ def show_grid(phone, view):
     """
     header = phone.xml()
     # Instagram leaves an empty Reels tab blank; its header says "0 posts".
-    if view.get('post_count') and pattern_count(header, view['post_count'], NUM) == 0:
+    expected = pattern_count(header, view['post_count'], NUM) if view.get('post_count') else None
+    if expected == 0:
         return []
     w, h = phone.d.window_size()
 
@@ -171,6 +172,24 @@ def show_grid(phone, view):
                 phone.tap_node(other)
                 time.sleep(2)
             open_tab()
+    if expected:
+        # The Reels tab can show only its newest tile for a while (a cached page).
+        # Give it time to catch up with the header's post count, reopening the
+        # tab once; then read whatever is there rather than fail.
+        want, settle, reopened = min(expected, 3), time.monotonic(), False
+        while len([n for spec in view['tile'] for n in nodes(xml, spec)]) < want and time.monotonic() - settle < 20:
+            if not reopened and time.monotonic() - settle > 8 and view.get('tab_other'):
+                other = phone.find(view['tab_other'], xml=xml, optional=True, label='other tab')
+                if other is not None:
+                    phone.tap_node(other);time.sleep(2);open_tab()
+                reopened = True
+            time.sleep(2)
+            xml = phone.xml()
+        shown = len([n for spec in view['tile'] for n in nodes(xml, spec)])
+        if not shown:
+            raise NeedsUser('The posts grid emptied after reopening; nothing read')
+        if shown < want:
+            logging.info('Profile says %d posts but the grid shows %d; reading those', expected, shown)
     for _ in range(3):
         anchors = [n for spec in view['tile'] for n in nodes(xml, spec)]
         top = min(_bounds(n)[1] for n in anchors)
