@@ -11,7 +11,7 @@ const PINK = '#ff4fa3';
 const CYAN = '#38e8ff';
 const FADE = 8; // frames of cross-dissolve between shots
 
-type Shot = {kind: 'video' | 'image'; src: string; start: number; dur: number; motion?: string; fit?: 'frame'};
+type Shot = {kind: 'video' | 'image'; src: string; start: number; dur: number; motion?: string; fit?: 'frame'; aspect?: number};
 type Timed = {text: string; start: number; dur: number};
 type Chapter = {title: string; number: number; start: number};
 type Track = {src: string; start: number; dur: number};
@@ -34,14 +34,17 @@ const KenBurns = ({src, frames, motion}: {src: string; frames: number; motion?: 
 };
 
 /** A real photo of any shape: whole, with a white border and shadow, on a dark blurred copy of itself. */
-const FramedPhoto = ({src, frames}: {src: string; frames: number}) => {
+// aspect (w/h) lets small archive photos scale UP to fill the frame area, not sit at their pixel size
+const FramedPhoto = ({src, frames, aspect}: {src: string; frames: number; aspect?: number}) => {
+  const boxW = 1440, boxH = 880;
+  const size = aspect ? (boxW / boxH > aspect ? {height: boxH, width: boxH * aspect} : {width: boxW, height: boxW / aspect}) : {};
   const f = useCurrentFrame();
   const p = interpolate(f, [0, frames], [0, 1], {...clamp, easing: Easing.inOut(Easing.sin)});
   return <AbsoluteFill style={{overflow: 'hidden', background: '#05040e'}}>
     <Img src={staticFile(src)} style={{width: '100%', height: '100%', objectFit: 'cover', transform: 'scale(1.2)',
       filter: 'blur(40px) brightness(0.45) saturate(0.8)'}}/>
     <AbsoluteFill style={{alignItems: 'center', justifyContent: 'center', paddingBottom: 150, paddingTop: 30}}>
-      <Img src={staticFile(src)} style={{maxWidth: '82%', maxHeight: '100%', objectFit: 'contain', border: '10px solid #f4efe4',
+      <Img src={staticFile(src)} style={{...size, maxWidth: '82%', maxHeight: '100%', objectFit: 'contain', border: '10px solid #f4efe4',
         boxShadow: '0 30px 80px rgba(0,0,0,.75)', transform: `scale(${1 + 0.06 * p}) rotate(${-0.6 + 1.2 * p}deg)`}}/>
     </AbsoluteFill>
   </AbsoluteFill>;
@@ -53,7 +56,7 @@ const ShotLayer = ({shot}: {shot: Shot}) => {
   const frames = Math.round(shot.dur * fps) + FADE;
   const opacity = interpolate(f, [0, FADE], [0, 1], clamp);
   return <AbsoluteFill style={{opacity}}>
-    {shot.kind === 'image' && shot.fit === 'frame' ? <FramedPhoto src={shot.src} frames={frames}/>
+    {shot.kind === 'image' && shot.fit === 'frame' ? <FramedPhoto src={shot.src} frames={frames} aspect={shot.aspect}/>
       : shot.kind === 'image' ? <KenBurns src={shot.src} frames={frames} motion={shot.motion}/>
       : <OffthreadVideo src={staticFile(shot.src)} muted style={{width: '100%', height: '100%', objectFit: 'cover'}}/>}
   </AbsoluteFill>;

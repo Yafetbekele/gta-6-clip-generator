@@ -29,6 +29,7 @@ GAP = 0.35          # pause between segments
 CHAPTER_GAP = 1.4   # extra breathing room before a chapter card
 INTRO_GAP = 6.5     # silence before a segment with INTRO: (route map + title sting plays there)
 MAX_CUT = 6.0       # longest single video cut before switching windows
+# shots get a keyframe every 10 frames (-g 10): Remotion seeks into them out of order, and this halves render time
 GRADE = ("scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080,fps=30,"
          "eq=contrast=1.07:saturation=1.12:brightness=-0.01,"
          "colorbalance=rs=0.03:bs=-0.03:rh=-0.02:bh=0.04,format=yuv420p")
@@ -738,13 +739,28 @@ def _credits(timeline_dir: Path) -> list[str]:
         info = SOURCES / f"{vid}.info.json"
         if info.exists():
             j = json.loads(info.read_text(encoding="utf-8"))
-            lines.append(f"- {j.get('channel')}: \"{j.get('title')}\" https://www.youtube.com/watch?v={vid} (CC BY)")
+            lines.append(f"- {j.get('channel')}, youtu.be/{vid}")  # short: the description must fit YouTube's 5000 chars
     return lines
 
 
 def _cut(src: Path, start: float, length: float, out: Path) -> None:
     subprocess.run([ffmpeg(), "-v", "error", "-y", "-ss", f"{start:.3f}", "-i", str(src), "-t", f"{length:.3f}",
-                    "-vf", GRADE, "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", str(out)], check=True)
+                    "-vf", GRADE + ",tpad=stop_mode=clone:stop_duration=10", "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-g", "10", str(out)], check=True)  # pad: a source shorter than the slot holds its last frame
+
+
+def _recut(shot: Path, meta: Path, length: float) -> None:
+    """The narration changed length: cut the same source moment again at the new length, so an approved
+    shot keeps its content. Starts earlier only if the source would run out."""
+    name, a = meta.read_text(encoding="utf-8").split()
+    src = next((p for p in (LIB / "gameplay", LIB / "stock") if (p / name).exists()), None)
+    if not src:
+        print(f"  {shot.name}: source {name} gone, kept as is")
+        return
+    src = src / name
+    a = max(0.0, min(float(a), ffprobe_duration(src) - length))
+    _cut(src, a, length, shot)
+    meta.write_text(f"{name} {a:.1f}", encoding="utf-8")
+    print(f"  {shot.name}: re-cut to {length:.1f}s from {name} @ {a:.1f}")
 
 
 def cmd_fetch(slug: str) -> None:
@@ -770,8 +786,9 @@ def cmd_fetch(slug: str) -> None:
                 from PIL import Image
                 with Image.open(p) as im:  # a 16:9 frame of 1600 px+ (e.g. a game screenshot) fills the screen
                     full = im.width >= 1600 and abs(im.width / im.height - 16 / 9) < 0.08
+                    aspect = round(im.width / im.height, 4)
                 timeline.append({"kind": "image", "src": f"assets/{p.name}", "start": round(t, 3), "dur": round(each, 3),
-                                 "motion": motions[(i + j) % 4] if full else "in", **({} if full else {"fit": "frame"}),
+                                 "motion": motions[(i + j) % 4] if full else "in", **({} if full else {"fit": "frame", "aspect": aspect}),
                                  "credit": "photo"})
                 t += each
                 continue
@@ -780,11 +797,13 @@ def cmd_fetch(slug: str) -> None:
                 if not p:
                     raise SystemExit(f"segment {i} shot {j}: assets/videos/{sh['name']}.* missing (run lint)")
                 name = f"{i:03d}_{j}_clip.mp4"
+                if (shots_dir / name).exists() and ffprobe_duration(shots_dir / name) < each + 0.15:
+                    (shots_dir / name).unlink()  # the narration got longer: remake at the new length
                 if not (shots_dir / name).exists():
                     stretch = min(1.6, max(1.0, each / max(0.1, ffprobe_duration(p) - 0.1)))
                     subprocess.run([ffmpeg(), "-v", "error", "-y", "-i", str(p), "-t", f"{each + 0.2:.3f}", "-vf",
                                     f"setpts={stretch:.3f}*PTS,tpad=stop_mode=clone:stop_duration=10,scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080,fps=30",
-                                    "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", str(shots_dir / name)], check=True)
+                                    "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-g", "10", str(shots_dir / name)], check=True)
                 timeline.append({"kind": "video", "src": f"shots/{name}", "start": round(t, 3), "dur": round(each, 3),
                                  "credit": "clip"})
                 t += each
@@ -802,10 +821,20 @@ def cmd_fetch(slug: str) -> None:
                     length = each / n
                     name = f"{i:03d}_{j}_{k}.mp4"
                     meta = shots_dir / (name + ".src")
+                    prev = shots_dir / f"{i:03d}_{j}_{k - 1}.mp4.src"
+                    if not (shots_dir / name).exists() and k and prev.exists():
+                        # a shot that grew past MAX_CUT: carry on the previous cut's clip instead of a random new one
+                        pname, pa = prev.read_text(encoding="utf-8").split()
+                        psrc = next((p / pname for p in (LIB / "gameplay", LIB / "stock") if (p / pname).exists()), None)
+                        if psrc and float(pa) + 2 * length + 0.2 <= ffprobe_duration(psrc):
+                            _cut(psrc, float(pa) + length, length + 0.2, shots_dir / name)
+                            meta.write_text(f"{pname} {float(pa) + length:.1f}", encoding="utf-8")
                     if not (shots_dir / name).exists():
                         src, a = win.take(sources, length + 0.2)
                         _cut(src, a, length + 0.2, shots_dir / name)
                         meta.write_text(f"{src.name} {a:.1f}", encoding="utf-8")
+                    elif meta.exists() and abs(ffprobe_duration(shots_dir / name) - (length + 0.2)) > 0.05:
+                        _recut(shots_dir / name, meta, length + 0.2)
                     timeline.append({"kind": "video", "src": f"shots/{name}", "start": round(t + k * length, 3),
                                      "dur": round(length, 3), "credit": sh["type"]})
             t += each
@@ -837,7 +866,8 @@ def cmd_render(slug: str, preview: bool = False) -> None:
         for m in music * 20:
             if t >= voice["duration"]:
                 break
-            shutil.copy(m, d / "music" / m.name)
+            if not (d / "music" / m.name).exists():  # re-copying changes mtime and busts the audio cache
+                shutil.copy(m, d / "music" / m.name)
             length = ffprobe_duration(m)
             tracks.append({"src": f"music/{m.name}", "start": round(t, 3), "dur": round(length, 3)})
             t += length - 2
@@ -887,7 +917,8 @@ def cmd_render(slug: str, preview: bool = False) -> None:
     save_json(d / "props.json", props)
     out = d / "out"; out.mkdir(exist_ok=True)
     name = f"{slug}-preview.mp4" if preview else f"{slug}.mp4"
-    subprocess.run(["node", "render-long.mjs", str(d / "props.json"), str(d), str(out / name), "LongForm"],
+    # full renders go in cached 30 s chunks (out/chunks): after a fix only the chunks it touches re-render
+    subprocess.run(["node", "render-long.mjs", str(d / "props.json"), str(d), str(out / name), "LongForm" if preview else "Chunked"],
                    cwd=ROOT / "remotion", check=True, shell=os.name == "nt")
     th = s.get("thumbnail")
     split = [next(iter(sorted((d / "assets").glob(n + ".*"))), None) for n in ("thumb_game", "01_real")]
@@ -913,13 +944,22 @@ def _description(d: Path, s: dict, chapters, timeline) -> None:
     if any(x.get("credit") == "stock" for x in timeline):
         lines.append("Stock footage: Pixabay (pixabay.com)." if any("pixabay_" in str(x.get("src", "")) for x in timeline) or env("PIXABAY_API_KEY") else "Stock footage: Pexels (pexels.com).")
     if credits := _credits(d):
-        lines += ["Gameplay footage (Creative Commons Attribution):", *credits]
+        lines += ["Gameplay footage, CC BY 3.0 (creativecommons.org/licenses/by/3.0/), trimmed and colour graded:", *credits]
     if (cf := d / "assets" / "credits.txt").exists():  # one line per photo, written by the user
         lines += ["Photos:", *[x.strip() for x in cf.read_text(encoding="utf-8").splitlines() if x.strip()]]
-    lines.append("Narration is AI voice; some illustrations are AI-generated. Script researched and written for this channel.")
+    ai_art = any(str(x.get("src", "")).startswith("ai/") for x in timeline)
+    lines.append("Narration is AI voice" + ("; some illustrations are AI-generated" if ai_art else "")
+                 + ". Script researched and written for this channel.")
     if music := list((d / "music").glob("*")) if (d / "music").exists() else []:
-        lines.append("Music: " + ", ".join(sorted({m.stem for m in music})))
-    (d / "out" / "description.txt").write_text("\n".join(x for x in lines if x is not None), encoding="utf-8")
+        by = {}  # "Track - Artist _ Album" -> "Music: Artist / Album: Track, Track"
+        for m in sorted(music):
+            track, _, artist = m.stem.partition(" - ")
+            by.setdefault(artist.replace(" _ ", " / "), []).append(track)
+        lines.append("Music: " + "; ".join(f"{a}: {', '.join(t)}" if a else ", ".join(t) for a, t in by.items()))
+    text = "\n".join(x for x in lines if x is not None)
+    if len(text) > 5000 or "<" in text or ">" in text:
+        print(f"WARNING: description is {len(text)} chars (YouTube allows 5000, and no < or >)")
+    (d / "out" / "description.txt").write_text(text, encoding="utf-8")
 
 
 def main() -> None:
