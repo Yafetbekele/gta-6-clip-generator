@@ -12,6 +12,59 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const bounded = (promise, ms=15000) => Promise.race([Promise.resolve(promise).catch(()=>{}), pause(ms)]);
 const STUCK_AFTER_MS = 10*60*1000;
 
+// Windows this extension opened, kept until each is seen closed. Studio shows a
+// "Leave site?" prompt when a stopped upload still has a draft open, and that
+// prompt blocks a plain close, which left stopped uploads' windows open.
+async function trackWindow(id, add) {
+  if(id==null)return;
+  const {ownedWindows=[]}=await chrome.storage.local.get('ownedWindows');
+  const next=ownedWindows.filter(w=>w!==id);
+  if(add)next.push(id);
+  await chrome.storage.local.set({ownedWindows:next.slice(-50)});
+}
+const tabOpen = tabId => Promise.resolve().then(()=>chrome.tabs.get(tabId)).then(t=>!!t,()=>false);
+// Close our own tab (and its window). While our debugger is attached, accept a
+// leave prompt; the draft stays in Studio as a private video. Returns true once closed.
+async function closeOwned(tabId, attached, windowId) {
+  let onEvent;
+  if(attached) {
+    onEvent=(source,method)=>{
+      if(source.tabId===tabId&&method==='Page.javascriptDialogOpening')
+        Promise.resolve(chrome.debugger.sendCommand({tabId},'Page.handleJavaScriptDialog',{accept:true})).catch(()=>{});
+    };
+    chrome.debugger.onEvent?.addListener(onEvent);
+    await bounded(Promise.resolve().then(()=>chrome.debugger.sendCommand({tabId},'Page.enable')),5000);
+  }
+  await bounded(chrome.tabs.remove(tabId));
+  let open=true;
+  for(let i=0;i<10&&(open=await tabOpen(tabId));i++)await pause(500);
+  if(open&&windowId!=null&&chrome.windows.remove) {
+    await bounded(chrome.windows.remove(windowId));
+    open=await tabOpen(tabId);
+  }
+  if(onEvent)chrome.debugger.onEvent?.removeListener(onEvent);
+  if(attached&&open)await bounded(chrome.debugger.detach({tabId}));
+  if(!open)await trackWindow(windowId,false);
+  else await note('Could not close the uploader window; it will be retried');
+  return !open;
+}
+// Close windows we opened that are still open, e.g. after the worker restarted
+// mid-attempt. Only ids we recorded this browser session; never while a job is active.
+async function sweepOwnedWindows() {
+  const {ownedWindows=[]}=await chrome.storage.local.get('ownedWindows');
+  for(const id of ownedWindows) {
+    const win=await Promise.resolve().then(()=>chrome.windows.get(id,{populate:true})).catch(()=>null);
+    if(!win){await trackWindow(id,false);continue;}
+    const tabs=win.tabs||[];
+    if(tabs.length!==1||!/^https:\/\/(?:studio|www)\.youtube\.com\//.test(tabs[0].url||'')) {
+      await trackWindow(id,false);continue;  // Not one of our single Studio windows any more; leave it.
+    }
+    let attached=false;
+    try{await chrome.debugger.attach({tabId:tabs[0].id},'1.3');attached=true;}catch{}
+    await closeOwned(tabs[0].id,attached,id);
+  }
+}
+
 async function api(path, data) {
   const {token} = await chrome.storage.local.get('token');
   if (!token) throw new Error('Pair the local queue first');
@@ -476,15 +529,46 @@ async function reportViews(tabId, job) {
   return result;
 }
 
+// Read-only: each listed post's Studio Analytics (Engagement) page, for how many people stayed
+// to watch, average view duration, likes and shares. The bridge picks posts about a day old of
+// this channel; a page that never shows its numbers is skipped and asked for again later.
+async function readAnalytics(tabId, job) {
+  const videos=(job.analytics||[]).filter(v=>/^[\w-]{11}$/.test(v)).slice(0,8);
+  const rows=[];
+  for(const video of videos) {
+    await chrome.tabs.update(tabId,{url:'https://studio.youtube.com/video/'+video+'/analytics/hub_engagement'});
+    const page=await until(async()=>{
+      const [r]=await executePageScript({target:{tabId},args:[video],func:video=>{
+        if(!location.pathname.includes('/video/'+video+'/analytics'))return false;
+        const all=document.body.innerText||'';
+        const start=all.indexOf('Key metrics');
+        if(start<0||!all.includes('Average view duration'))return false;
+        // Wait for the stayed-to-watch section itself ("Not enough data" also appears above it).
+        const engaged=all.indexOf('How viewers engaged',start);
+        if(engaged<0||!/Stayed to watch|Not enough data/.test(all.slice(engaged)))return false;
+        // The video's length sits just above "Your video" in the side panel.
+        const top=all.slice(0,all.indexOf('Your video')).trim().split('\n');
+        return {text:all.slice(start,start+4000),length:(top[top.length-1]||'').trim().slice(0,10)};
+      }});
+      return r?.result;
+    },'Analytics for '+video,30).catch(()=>null);
+    if(page)rows.push({video_id:video,...page});
+  }
+  if(!rows.length)return 0;
+  const result=await api('/analytics',{job_id:job.id,channel_id:job.channel_id,rows});
+  await note('Read Analytics on '+job.account+' ('+(result.saved??0)+' posts)');
+  return result.saved??0;
+}
+
 // Read-only views refresh for a channel that has not posted recently.
 async function refreshViews(job) {
   const {backgroundUploads = true} = await chrome.storage.local.get('backgroundUploads');
   const initialUrl=initialUploadUrl(job);
-  let tab, attached=false;
+  let tab, attached=false, windowId;
   try {
     if(backgroundUploads) {
       const win=await chrome.windows.create({url:initialUrl,type:'normal',state:'normal',focused:false});
-      tab=win?.tabs?.[0];
+      tab=win?.tabs?.[0];windowId=win?.id;await trackWindow(windowId,true);
       if(!tab?.id)throw new Error('Views window did not return its owned tab');
     } else {
       tab=await chrome.tabs.create({url:initialUrl,active:false});
@@ -493,12 +577,13 @@ async function refreshViews(job) {
     await attachOwned(tab.id); attached=true;
     await selectChannel(tab.id,job,initialUrl);
     await reportViews(tab.id,job);
+    // Views are saved first; an Analytics problem never fails the views read.
+    await readAnalytics(tab.id,job).catch(error=>note(job.account+' Analytics: '+error.message));
   } catch(error) {
     await api('/metrics',{job_id:job.id,channel_id:job.channel_id,failed:true,detail:String(error.message).slice(0,250)}).catch(()=>{});
     await note(job.account+' views: '+error.message);
   } finally {
-    if(tab) await bounded(chrome.tabs.remove(tab.id));
-    if(attached) await bounded(chrome.debugger.detach({tabId:tab.id}));
+    if(tab) await closeOwned(tab.id,attached,windowId);
   }
 }
 
@@ -514,7 +599,7 @@ async function upload(job) {
   try {
     if(backgroundUploads) {
       ownedWindow=await chrome.windows.create({url:initialUrl,type:'normal',state:'normal',focused:false});
-      tab=ownedWindow?.tabs?.[0];
+      tab=ownedWindow?.tabs?.[0];await trackWindow(ownedWindow?.id,true);
       if(!tab?.id)throw new Error('Upload window did not return its owned tab');
     } else {
       tab = await chrome.tabs.create({url:initialUrl,active:true});
@@ -625,8 +710,7 @@ async function upload(job) {
       // Closing/detaching releases MV3's keepalive and may terminate the worker.
       // Persist terminal state first, so the next alarm cannot inherit a busy flag.
       await chrome.storage.local.remove(['activeJob','activeTab']);
-      if (tab) await bounded(chrome.tabs.remove(tab.id));
-      if (attached) await bounded(chrome.debugger.detach({tabId:tab.id}));
+      if (tab) await closeOwned(tab.id,attached,ownedWindow?.id);
     }
   }
 }
@@ -652,6 +736,7 @@ async function tick() {
     if(activeJob&&!await recoverFinishedJob(activeJob)) {
       await note('Interrupted upload: inspect its tab before resuming');return;
     }
+    if(!activeJob)await sweepOwnedWindows();
     const {job,reason} = await api('/next',{});
     if (job?.kind === 'metrics') await refreshViews(job);
     else if (job) await upload(job);
@@ -770,7 +855,8 @@ chrome.runtime.onInstalled.addListener(async()=>{
   // Installing/upgrading never enables public posting automatically.
   await chrome.storage.local.set({enabled:false}); await alarm();
 });
-chrome.runtime.onStartup.addListener(alarm);
+// Window ids restart with the browser, so old ones could now name the user's windows.
+chrome.runtime.onStartup.addListener(async()=>{await chrome.storage.local.set({ownedWindows:[]});await alarm();});
 chrome.alarms.onAlarm.addListener(a=>{if(a.name==='clip-queue') tick();});
 chrome.runtime.onMessage.addListener((message, sender, reply)=>{
   if (sender.id !== chrome.runtime.id) return;

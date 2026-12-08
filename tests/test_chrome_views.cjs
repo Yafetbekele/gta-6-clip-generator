@@ -29,7 +29,7 @@ function load({selectFails=false}={}) {
   assert.equal(sent[1].job_id,'views-1');assert.equal(sent[1].channel_id,job.channel_id);assert.equal(sent[1].rows.length,1);
   assert(!r.calls.some(c=>c[0]==='UPLOAD'||c[0]==='/event'));
   assert.equal(r.calls.find(c=>c[0]==='window')[1],false);
-  assert(r.calls.some(c=>c[0]==='close')&&r.calls.some(c=>c[0]==='detach'));
+  assert(r.calls.some(c=>c[0]==='close'));  // Closing our tab also ends the debugger session.
   assert(!r.local.activeJob);
   console.log('PASS a views refresh selects the channel, reads its list, reports it and closes its own unfocused window; no upload or event');
 

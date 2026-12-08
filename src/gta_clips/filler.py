@@ -67,14 +67,6 @@ def choose(clip_id: str, mode: str, data_dir: Path) -> str | None:
     from . import adaptive
     arms = available if mode == "on" else available + [NONE]
     return adaptive.choose(data_dir, "filler", arms, f"filler/{clip_id}")
-    number = _hash("filler", clip_id)
-    if mode == "on":
-        return available[number % len(available)]
-    # The test leaves half the clips without filler, so the two halves compare evenly whatever
-    # the number of kinds; the other half is shared out among the kinds.
-    if number % 2 == 0:
-        return NONE
-    return available[(number // 2) % len(available)]
 
 
 def _length(path: Path) -> float:

@@ -121,9 +121,43 @@ class Queue:
             return None
         _, account, target = min(stale, key=lambda r: (r[0], r[1]))
         payload = {"id": secrets.token_urlsafe(24), "kind": "metrics", **self._channel_payload(db, account, target)}
+        try:  # Posts a day or more old whose Analytics page hasn't been read yet (youtube_analytics.py).
+            from .youtube_analytics import wanted
+            payload["analytics"] = wanted(self.settings, self._posted_videos(db, account), now)
+        except Exception as exc:  # Views still get read without them.
+            logging.warning("Analytics list not built (%s)", type(exc).__name__)
+            payload["analytics"] = []
         db.execute("INSERT INTO chrome_metric_jobs VALUES(?,?,?,?,?,?,?)",
                    (payload["id"], account, target["channel_id"], "reserved", now, now + METRICS_LEASE_SECONDS, ""))
         return payload
+
+    @staticmethod
+    def _posted_videos(db, account):
+        """{video_id: posted_at} for this account's public YouTube posts in the ledger."""
+        from .youtube_metrics import video_id
+        found = {}
+        for url, finished in db.execute(
+                "SELECT url, finished FROM posts WHERE platform='youtube' AND account=? AND state='posted'", (account,)):
+            video = video_id(url)
+            if video and finished:
+                found[video] = float(finished)
+        return found
+
+    def analytics(self, data, now=None):
+        """Save Analytics page readings for posts of the exact channel of a current views job."""
+        from .youtube_analytics import save
+        now = time.time() if now is None else now
+        with self.db() as db:
+            job = db.execute("SELECT account,channel_id,state,expires FROM chrome_metric_jobs WHERE id=?",
+                             (data.get("job_id"),)).fetchone()
+            # The list is read after the views, which already marked the job done; allow one more lease.
+            if not job or job["state"] not in ("reserved", "done") or now > job["expires"] + METRICS_LEASE_SECONDS:
+                raise ValueError("Unknown or finished views job")
+            if data.get("channel_id") != job["channel_id"]:
+                raise ValueError("Channel identity does not match the views job")
+            posted = self._posted_videos(db, job["account"])
+        saved = save(self.settings, data.get("rows"), posted, now)
+        return {"ok": True, "saved": saved}
 
     def metrics(self, data, now=None):
         """Save Studio view counts read by the extension for one exact channel."""
@@ -442,7 +476,7 @@ def handler_for(queue, token, port):
                 return self.send(403, {"error": "Pair this extension first"})
             try:
                 size = int(self.headers.get("Content-Length", "0"))
-                if not 0 <= size <= (131072 if self.path == "/metrics" else 4096):
+                if not 0 <= size <= (131072 if self.path in ("/metrics", "/analytics") else 4096):
                     raise ValueError("Request too large")
                 data = json.loads(self.rfile.read(size) or b"{}")
                 if not isinstance(data, dict):
@@ -453,6 +487,8 @@ def handler_for(queue, token, port):
                     result = queue.event(data)
                 elif self.path == "/metrics":
                     result = queue.metrics(data)
+                elif self.path == "/analytics":
+                    result = queue.analytics(data)
                 elif self.path == '/job-status':
                     result = queue.job_status(data)
                 elif self.path == "/finish-test" and data.get("confirm") is True:

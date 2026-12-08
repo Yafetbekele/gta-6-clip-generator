@@ -107,6 +107,14 @@ tr.banned td{color:var(--muted)}.badge{display:inline-block;font-size:11px;font-
 .badge.bad{color:var(--bad)}.filters{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 10px}
 .filters button{font:inherit;font-size:13px;padding:5px 12px;border-radius:99px;border:1px solid var(--line);background:var(--panel);color:var(--text);cursor:pointer}
 .filters button[aria-pressed=true]{border-color:var(--accent);color:var(--accent)}
+.tests{display:grid;grid-template-columns:repeat(auto-fit,minmax(520px,1fr));gap:12px}
+.test{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+.test-head{display:flex;justify-content:space-between;align-items:center}.test-head b{font-size:16px}.test p{margin:4px 0 8px;font-size:13px}
+.test td,.test th{padding:6px 8px}.test td:nth-child(2){width:40%}
+.bar{height:8px;border-radius:4px;background:var(--line)}.bar i{display:block;height:100%;border-radius:4px;background:var(--link)}
+.mode{font-size:12px;font-weight:700;padding:2px 9px;border-radius:99px}.mode.test{background:var(--link);color:var(--bg)}
+.mode.on{border:1px solid var(--muted);color:var(--muted)}.mode.off{color:var(--muted)}
+.badge.good{color:var(--accent)}code{font-size:13px}
 details{margin-top:28px;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 16px}
 summary{cursor:pointer;font-weight:600}details ul{margin:10px 0 0;padding-left:20px}details .table{margin-top:10px;border:0}
 """
@@ -148,7 +156,81 @@ document.querySelectorAll('.filters').forEach(bar => bar.addEventListener('click
 """
 
 
-def render_page(merged, attempts, checks, banned, titles, counts):
+
+# Plain-language names for the editing tests in adaptive-shares.json.
+TESTS = [
+    ('filler', 'Background gameplay', 'filler',
+     'Gameplay playing under the clip, or none.',
+     {'none': 'No background', 'subway_surfers': 'Subway Surfers', 'minecraft_parkour': 'Minecraft parkour',
+      'gta_mega_ramp': 'GTA mega ramp', 'ring_escape': 'Ball escaping rings'}),
+    ('hook', 'Opening text', 'test_hooks',
+     'The line of text shown at the start.',
+     {'quote': 'A quote from the clip', 'tease': 'A tease of what happens', 'plain': 'Plain description', 'none': 'No text'}),
+    ('trim', 'Cutting quiet pauses', 'trim_dead_time',
+     'Whether silent stretches are cut out.',
+     {'trim': 'Pauses cut', 'none': 'Left as is'}),
+    ('cut', 'Clip length', 'test_cuts',
+     'Seconds kept before + after the hype moment.',
+     {}),
+]
+TRIAL_POSTS = 20
+
+
+def mode_label(value):
+    if value is True or value == 'test':
+        return 'Testing', 'test'
+    if value == 'on':
+        return 'Always on', 'on'
+    return 'Off', 'off'
+
+
+def render_tests(shares, editing):
+    """The "What we're testing" section: each test's options, their share of new clips and views."""
+    tests = (shares or {}).get('tests', {})
+    if not tests:
+        return ''
+    blocks = ''
+    for key, title, setting, about, names in TESTS:
+        arms = tests.get(key)
+        if not arms:
+            continue
+        label, kind = mode_label(editing.get(setting))
+        best = max((a.get('views', -1) for a in arms.values() if a.get('posts', 0) >= TRIAL_POSTS), default=None)
+        rows = ''
+        for arm, info in sorted(arms.items(), key=lambda item: -item[1].get('share', 0)):
+            share = info.get('share', 0) * 100
+            posts = info.get('posts', 0)
+            views = info.get('views')
+            if posts < TRIAL_POSTS:
+                note = f'<span class="badge">Trial {posts}/{TRIAL_POSTS}</span>'
+            elif views is not None and views == best:
+                note = '<span class="badge good">Leading</span>'
+            else:
+                note = ''
+            name = names.get(arm) or (f'{arm.replace("+", "s before + ")}s after' if key == 'cut' else arm)
+            rows += (f'<tr><td>{escape(name)}{note}</td>'
+                     f'<td><div class="bar"><i style="width:{share:.0f}%"></i></div></td>'
+                     f'<td class="num">{share:.0f}%</td><td class="num">{posts}</td>'
+                     f'<td class="num">{f"{views:,}" if views is not None else "—"}</td>'
+                     f'<td class="num" title="{info.get("stayed_posts", 0)} posts with Analytics">'
+                     f'{f"{info["stayed"]:.0f}%" if info.get("stayed") is not None else "—"}</td></tr>')
+        blocks += (f'<div class="test"><div class="test-head"><b>{title}</b>'
+                   f'<span class="mode {kind}">{label}</span></div><p class="muted">{about}</p>'
+                   '<table><thead><tr><th>Option</th><th></th><th class="num">Share</th>'
+                   '<th class="num">Posts</th><th class="num">Typical views</th><th class="num">Stayed</th></tr></thead>'
+                   f'<tbody>{rows}</tbody></table></div>')
+    updated = shares.get('updated')
+    return ('<h2>What we\'re testing</h2>'
+            '<p class="muted">Each test tries a few versions of an edit. <b>Share</b> is how often new clips get each '
+            'version; it moves toward the versions whose YouTube posts got more views after 24 hours. '
+            f'<b>Typical views</b> is at 24 hours. <b>Stayed</b> is the share of people in the Shorts feed who watched instead '
+            'of swiping away, read from Studio Analytics about a day after posting (a dash until a post has been read). A version needs {TRIAL_POSTS} posts before it is judged; until then it gets an '
+            'equal share. Every version keeps some share so a late bloomer can still show up. '
+            f'Shares last recalculated {when(updated)}. Tests are switched in <code>config.toml</code>.</p>'
+            f'<div class="tests">{blocks}</div>')
+
+
+def render_page(merged, attempts, checks, banned, titles, counts, tests=''):
     """The overview page: totals, one row per channel, then every post with the most viewed first.
 
     Posts on banned accounts, and on platforms no longer supported, are left off the page
@@ -225,7 +307,7 @@ def render_page(merged, attempts, checks, banned, titles, counts):
             f'<p class="muted">Updated {now.strftime("%b %d, %H:%M")} (<span data-updated="{int(now.timestamp())}">just now</span>). '
             f'{posts} posts · {snapshots} snapshots · {measured_clips} measured clips. A dash means not measured yet, not zero.'
             + (f' {hidden} posts on banned accounts are hidden.' if hidden else '') + '</p>'
-            f'<div class="cards">{cards}</div>'
+            f'<div class="cards">{cards}</div>{tests}'
             '<h2>By channel</h2><div class="table"><table data-sortable><thead><tr>'
             '<th data-sort>Set</th><th data-sort>Platform</th><th data-sort class="num">Posts</th>'
             '<th data-sort class="num">Views</th><th data-sort class="num">Best</th><th data-sort>Last measured</th>'
@@ -287,8 +369,15 @@ def export_tracking(settings):
         model = data / 'view-model.json'
         write_file(folder / 'model.json', model.read_text(encoding='utf-8') if model.is_file() else json.dumps({'status': 'No saved model summary found'}))
         titles = {row['id']: row.get('title') for row in read_table(data / 'state.sqlite3', 'clips')}
+        shares_file = data / 'adaptive-shares.json'
+        try:
+            shares = json.loads(shares_file.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            shares = {}
+        toml = tomllib.loads(options.read_text(encoding='utf-8-sig')) if options.is_file() else {}
+        editing = {**toml.get('live', {}), **toml.get('editing', {})}  # The cut test is under [live].
         html = render_page(merged, attempts, checks, banned_platforms(options), titles,
-                           (len(posts), len(history), len(features), len(attempts)))
+                           (len(posts), len(history), len(features), len(attempts)), render_tests(shares, editing))
         write_file(folder / 'index.html', html)
     return folder
 

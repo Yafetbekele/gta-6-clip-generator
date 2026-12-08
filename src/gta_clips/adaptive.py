@@ -86,6 +86,20 @@ def _results(by_clip: dict[str, list[float]], labels: dict[str, str]) -> dict[st
     return grouped
 
 
+def _stayed(db) -> dict[str, list[float]]:
+    """Stayed-to-watch % per clip from Studio Analytics readings (youtube_analytics.py), if any."""
+    found: dict[str, list[float]] = {}
+    try:
+        rows = db.execute("""SELECT p.clip_id, a.stayed_percent FROM post_analytics a
+                             JOIN posts p ON p.platform = a.platform AND p.video_id = a.video_id
+                             WHERE a.stayed_percent IS NOT NULL AND p.clip_id IS NOT NULL""").fetchall()
+    except Exception:  # No readings saved yet.
+        return found
+    for clip, stayed in rows:
+        found.setdefault(clip, []).append(float(stayed))
+    return found
+
+
 def cut_label(before: int, after: int) -> str:
     return f"{before}+{after}"
 
@@ -95,6 +109,7 @@ def compute(db, data_dir: Path) -> dict:
     from . import cuts, filler
     from .context_text import TEST_STYLES
     by_clip = _log_views(db)
+    stayed_by_clip = _stayed(db)
     labelled = {
         "hook": ({row[0]: row[1] for row in db.execute(
             "SELECT id, hook_style FROM clips WHERE hook_style IS NOT NULL")}, list(TEST_STYLES)),
@@ -110,8 +125,15 @@ def compute(db, data_dir: Path) -> dict:
     report = {}
     for name, (labels, arms) in labelled.items():
         results = _results(by_clip, labels)
+        stayed = _results(stayed_by_clip, labels)
         found = shares(results, arms)
-        report[name] = {arm: {"share": round(share, 3), "posts": len(results.get(arm, []))}
+        # For people reading the file: "views" is the typical 24 h count (geometric mean) and
+        # "stayed" the mean stayed-to-watch % over posts with an Analytics reading. Only views
+        # set the shares.
+        report[name] = {arm: {"share": round(share, 3), "posts": len(results.get(arm, [])),
+                              **({"views": round(math.expm1(float(np.mean(results[arm]))))} if results.get(arm) else {}),
+                              **({"stayed": round(float(np.mean(stayed[arm])), 1), "stayed_posts": len(stayed[arm])}
+                                 if stayed.get(arm) else {})}
                         for arm, share in found.items()}
     return report
 

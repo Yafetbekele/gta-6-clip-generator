@@ -315,6 +315,26 @@ class QueueTests(unittest.TestCase):
         nxt=self.queue.next(later+4)['job']
         self.assertTrue(nxt is None or nxt.get('kind')!='metrics')
 
+    def test_views_refresh_also_reads_analytics_of_day_old_posts_once(self):
+        from test_youtube_analytics import PAGE
+        self.post_one()
+        later=100001+25*3600
+        refresh=self.queue.next(later)['job']
+        self.assertEqual(refresh['analytics'],['abcdefghijk'])
+        self.queue.metrics({'job_id':refresh['id'],'channel_id':CHANNEL,'rows':[]},now=later+2)
+        reading=[{'video_id':'abcdefghijk','text':PAGE,'length':'0:36'}]
+        with self.assertRaisesRegex(ValueError,'Channel identity'):
+            self.queue.analytics({'job_id':refresh['id'],'channel_id':'UC'+'b'*22,'rows':reading},now=later+3)
+        with self.assertRaisesRegex(ValueError,'did not ask'):
+            self.queue.analytics({'job_id':refresh['id'],'channel_id':CHANNEL,
+                                  'rows':[{**reading[0],'video_id':'zzzzzzzzzzz'}]},now=later+3)
+        self.assertEqual(self.queue.analytics({'job_id':refresh['id'],'channel_id':CHANNEL,'rows':reading},now=later+3)['saved'],1)
+        with self.stats_db() as db:
+            self.assertEqual(db.execute("SELECT video_id,stayed_percent FROM post_analytics").fetchall(),[('abcdefghijk',15.0)])
+        self.assertEqual(self.queue.next(later+13*3600)['job']['analytics'],[])  # Read once.
+        with self.assertRaisesRegex(ValueError,'finished'):
+            self.queue.analytics({'job_id':refresh['id'],'channel_id':CHANNEL,'rows':reading},now=later+3*3600)
+
     def test_failed_refresh_retries_after_two_hours_and_never_touches_uploads(self):
         self.post_one()
         later=100001+13*3600
