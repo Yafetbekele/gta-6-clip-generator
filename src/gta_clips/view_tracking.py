@@ -73,7 +73,8 @@ def sort_value(value):
 def link(url):
     from urllib.parse import urlsplit
     host = urlsplit(url or '').hostname or ''
-    allowed = host in ('youtube.com', 'www.youtube.com', 'youtu.be')
+    allowed = host in ('youtube.com', 'www.youtube.com', 'youtu.be', 'www.instagram.com', 'instagram.com',
+                       'www.tiktok.com', 'tiktok.com')
     return (f'<a href="{escape(url, quote=True)}" target="_blank" rel="noopener">Open</a>'
             if allowed and url.startswith('https://') else '<span class="muted">No link</span>')
 
